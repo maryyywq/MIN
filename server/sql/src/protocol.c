@@ -1,0 +1,381 @@
+// =====================================================
+// protocol.c - обработка клиентских команд (TCP и WS)
+// =====================================================
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <pthread.h>
+#include <errno.h>
+#include <ctype.h>
+
+#include "protocol.h"
+#include "db.h"
+#include "logger.h"
+#include "config.h"
+
+#define BUFFER_SIZE 4096
+
+extern server_config_t config;
+
+static void send_raw(client_state_t *state, const char *data, size_t len) {
+    if (state->fd != -1) {
+        send(state->fd, data, len, 0);
+    } else if (state->wsi) {
+        unsigned char buf[LWS_PRE + BUFFER_SIZE];
+        memcpy(&buf[LWS_PRE], data, len);
+        lws_write(state->wsi, &buf[LWS_PRE], len, LWS_WRITE_TEXT);
+    }
+}
+
+void send_response(client_state_t *state, const char *status, const char *message) {
+    char buffer[BUFFER_SIZE];
+    int len = snprintf(buffer, sizeof(buffer), "%s %s\n", status, message);
+    send_raw(state, buffer, len);
+}
+
+void send_multiline(client_state_t *state, const char *data) {
+    send_raw(state, data, strlen(data));
+    send_raw(state, "\n", 1);
+}
+
+void process_command(client_state_t *state, char *cmd) {
+    char *end = cmd + strlen(cmd) - 1;
+    while (end >= cmd && isspace(*end)) *end-- = '\0';
+
+    char *saveptr;
+    char *token = strtok_r(cmd, " \t", &saveptr);
+    if (!token) return;
+
+    for (char *p = token; *p; p++) *p = toupper(*p);
+
+    // ---------- REGISTER (теперь с публичным ключом) ----------
+    if (strcmp(token, "REGISTER") == 0) {
+        char *login = strtok_r(NULL, " \t", &saveptr);
+        char *pass = strtok_r(NULL, " \t", &saveptr);
+        char *pubkey = strtok_r(NULL, "", &saveptr); // всё остальное – публичный ключ
+        if (!login || !pass) {
+            send_response(state, "ERROR", "Usage: REGISTER <login> <password> [public_key]");
+            return;
+        }
+        if (db_register_user(state->db_conn, login, pass, pubkey)) {
+            send_response(state, "OK", "Registration successful");
+            db_log_event(state->db_conn, "user_register", 0, NULL, login);
+        } else {
+            send_response(state, "ERROR", "Registration failed");
+        }
+    }
+    // ---------- LOGIN ----------
+    else if (strcmp(token, "LOGIN") == 0) {
+        if (state->user_id != 0) {
+            send_response(state, "ERROR", "Already logged in");
+            return;
+        }
+        char *login = strtok_r(NULL, " \t", &saveptr);
+        char *pass = strtok_r(NULL, " \t", &saveptr);
+        if (!login || !pass) {
+            send_response(state, "ERROR", "Usage: LOGIN <login> <password>");
+            return;
+        }
+        int uid = db_check_credentials(state->db_conn, login, pass);
+        if (uid > 0) {
+            state->user_id = uid;
+            strncpy(state->login, login, sizeof(state->login)-1);
+            send_response(state, "OK", "Login successful");
+            db_log_event(state->db_conn, "user_login", uid, NULL, NULL);
+            char query[128];
+            snprintf(query, sizeof(query), 
+                     "UPDATE users SET last_seen = NOW(), status = 'online' WHERE id = %d", uid);
+            PQexec(state->db_conn, query);
+        } else {
+            send_response(state, "ERROR", "Invalid credentials");
+        }
+    }
+    // ---------- LOGOUT ----------
+    else if (strcmp(token, "LOGOUT") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        db_log_event(state->db_conn, "user_logout", state->user_id, NULL, NULL);
+        char query[128];
+        snprintf(query, sizeof(query), 
+                 "UPDATE users SET status = 'offline' WHERE id = %d", state->user_id);
+        PQexec(state->db_conn, query);
+        state->user_id = 0;
+        state->login[0] = '\0';
+        send_response(state, "OK", "Logged out");
+    }
+    // ---------- SEND (сообщение уже зашифровано клиентом) ----------
+    else if (strcmp(token, "SEND") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *recipient = strtok_r(NULL, " \t", &saveptr);
+        if (!recipient) {
+            send_response(state, "ERROR", "Usage: SEND <recipient> <encrypted_message>");
+            return;
+        }
+        char *message = saveptr;
+        if (!message || *message == '\0') {
+            send_response(state, "ERROR", "Message cannot be empty");
+            return;
+        }
+        int recip_id = db_get_user_id(state->db_conn, recipient);
+        if (recip_id == 0) {
+            send_response(state, "ERROR", "Recipient not found");
+            return;
+        }
+        if (recip_id == state->user_id) {
+            send_response(state, "ERROR", "Cannot send message to yourself");
+            return;
+        }
+        if (db_save_private_message(state->db_conn, state->user_id, recip_id, message)) {
+            send_response(state, "OK", "Message sent");
+        } else {
+            send_response(state, "ERROR", "Failed to save message");
+        }
+    }
+    // ---------- HISTORY ----------
+    else if (strcmp(token, "HISTORY") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *other = strtok_r(NULL, " \t", &saveptr);
+        if (!other) {
+            send_response(state, "ERROR", "Usage: HISTORY <user> [limit]");
+            return;
+        }
+        char *limit_str = strtok_r(NULL, " \t", &saveptr);
+        int limit = limit_str ? atoi(limit_str) : 50;
+        if (limit <= 0) limit = 50;
+
+        int other_id = db_get_user_id(state->db_conn, other);
+        if (other_id == 0) {
+            send_response(state, "ERROR", "User not found");
+            return;
+        }
+        char *history = db_get_private_history(state->db_conn, state->user_id, other_id, limit);
+        if (history) {
+            send_response(state, "OK", "History follows:");
+            send_multiline(state, history);
+            free(history);
+        } else {
+            send_response(state, "ERROR", "Failed to retrieve history");
+        }
+    }
+    // ---------- STATUS ----------
+    else if (strcmp(token, "STATUS") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *new_status = strtok_r(NULL, " \t", &saveptr);
+        if (!new_status) {
+            send_response(state, "ERROR", "Usage: STATUS <online|offline|away|busy>");
+            return;
+        }
+        char query[256];
+        snprintf(query, sizeof(query), 
+                 "UPDATE users SET status = '%s' WHERE id = %d", 
+                 new_status, state->user_id);
+        PGresult *res = PQexec(state->db_conn, query);
+        if (PQresultStatus(res) == PGRES_COMMAND_OK) {
+            send_response(state, "OK", "Status updated");
+        } else {
+            send_response(state, "ERROR", "Failed to update status");
+        }
+        PQclear(res);
+    }
+    // ---------- GET_PUBLIC_KEY (для E2EE) ----------
+    else if (strcmp(token, "GET_PUBLIC_KEY") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *username = strtok_r(NULL, " \t", &saveptr);
+        if (!username) {
+            send_response(state, "ERROR", "Usage: GET_PUBLIC_KEY <username>");
+            return;
+        }
+        int user_id = db_get_user_id(state->db_conn, username);
+        if (user_id == 0) {
+            send_response(state, "ERROR", "User not found");
+            return;
+        }
+        char *public_key = db_get_public_key(state->db_conn, user_id);
+        if (public_key) {
+            send_response(state, "PUBLIC_KEY", public_key);
+            free(public_key);
+        } else {
+            send_response(state, "ERROR", "Public key not found");
+        }
+    }
+    // ---------- UPDATE_PUBLIC_KEY ----------
+    else if (strcmp(token, "UPDATE_PUBLIC_KEY") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *new_key = strtok_r(NULL, "", &saveptr);
+        if (!new_key || strlen(new_key) == 0) {
+            send_response(state, "ERROR", "Usage: UPDATE_PUBLIC_KEY <new_key>");
+            return;
+        }
+        if (db_update_public_key(state->db_conn, state->user_id, new_key)) {
+            send_response(state, "OK", "Public key updated");
+        } else {
+            send_response(state, "ERROR", "Failed to update public key");
+        }
+    }
+    // ---------- SEARCH_USERS ----------
+    else if (strcmp(token, "SEARCH_USERS") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *query = strtok_r(NULL, "", &saveptr);
+        if (!query || strlen(query) < 2) {
+            send_response(state, "ERROR", "Search query too short");
+            return;
+        }
+        char *json = db_search_users(state->db_conn, query, state->user_id);
+        if (json) {
+            send_response(state, "SEARCH_RESULT", "");
+            send_multiline(state, json);
+            free(json);
+        } else {
+            send_response(state, "ERROR", "Search failed");
+        }
+    }
+    // ---------- GET_PROFILE ----------
+    else if (strcmp(token, "GET_PROFILE") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *profile = db_get_profile(state->db_conn, state->user_id);
+        if (profile) {
+            send_response(state, "PROFILE", "Profile data");
+            send_multiline(state, profile);
+            free(profile);
+        } else {
+            send_response(state, "ERROR", "Could not fetch profile");
+        }
+    }
+    // ---------- UPDATE_PROFILE ----------
+    else if (strcmp(token, "UPDATE_PROFILE") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *display_name = NULL;
+        char *avatar = NULL;
+        char *part;
+        while ((part = strtok_r(NULL, " ", &saveptr)) != NULL) {
+            if (strcmp(part, "DISPLAY_NAME") == 0) {
+                display_name = strtok_r(NULL, "\"", &saveptr);
+            } else if (strcmp(part, "AVATAR") == 0) {
+                avatar = strtok_r(NULL, "\"", &saveptr);
+            }
+        }
+        if (db_update_profile(state->db_conn, state->user_id, display_name, avatar)) {
+            send_response(state, "OK", "Profile updated");
+        } else {
+            send_response(state, "ERROR", "Profile update failed");
+        }
+    }
+    // ---------- CHANGE_PASSWORD ----------
+    else if (strcmp(token, "CHANGE_PASSWORD") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *old_pass = strtok_r(NULL, " ", &saveptr);
+        char *new_pass = strtok_r(NULL, " ", &saveptr);
+        if (!old_pass || !new_pass) {
+            send_response(state, "ERROR", "Usage: CHANGE_PASSWORD <old> <new>");
+            return;
+        }
+        if (db_change_password(state->db_conn, state->user_id, old_pass, new_pass)) {
+            send_response(state, "OK", "Password changed");
+        } else {
+            send_response(state, "ERROR", "Invalid current password or update failed");
+        }
+    }
+    // ---------- EXIT ----------
+    else if (strcmp(token, "EXIT") == 0) {
+        send_response(state, "BYE", "Connection closed");
+    }
+    else {
+        send_response(state, "ERROR", "Unknown command");
+    }
+}
+
+void* handle_client(void *arg) {
+    int client_fd = (int)(intptr_t)arg;
+    client_state_t state;
+    memset(&state, 0, sizeof(state));
+    state.fd = client_fd;
+    state.wsi = NULL;
+
+    struct sockaddr_in addr;
+    socklen_t addr_len = sizeof(addr);
+    char client_ip[INET_ADDRSTRLEN] = "unknown";
+    if (getpeername(client_fd, (struct sockaddr*)&addr, &addr_len) == 0) {
+        inet_ntop(AF_INET, &addr.sin_addr, client_ip, sizeof(client_ip));
+    }
+
+    state.db_conn = db_connect(config.db_conninfo);
+    if (!state.db_conn) {
+        const char *err = "ERROR Database connection failed\n";
+        send(client_fd, err, strlen(err), 0);
+        close(client_fd);
+        return NULL;
+    }
+
+    logger_write("[fd=%d, ip=%s] New connection", client_fd, client_ip);
+    send_response(&state, "WELCOME", "Messenger Server v1.0");
+
+    char buffer[BUFFER_SIZE];
+    ssize_t n;
+
+    while ((n = recv(client_fd, buffer, sizeof(buffer)-1, 0)) > 0) {
+        buffer[n] = '\0';
+        char *nl = strpbrk(buffer, "\r\n");
+        if (nl) *nl = '\0';
+
+        logger_write("[fd=%d, user=%s, ip=%s] CMD: %s", 
+                     client_fd, 
+                     state.login[0] ? state.login : "<anon>", 
+                     client_ip, 
+                     buffer);
+
+        process_command(&state, buffer);
+        if (strncasecmp(buffer, "EXIT", 4) == 0) break;
+    }
+
+    if (n == 0) {
+        logger_write("[fd=%d, ip=%s] Client disconnected", client_fd, client_ip);
+    } else if (n < 0) {
+        logger_write("[fd=%d, ip=%s] recv error: %s", client_fd, client_ip, strerror(errno));
+    }
+
+    if (state.user_id != 0) {
+        db_log_event(state.db_conn, "user_logout", state.user_id, client_ip, "connection closed");
+        char query[128];
+        snprintf(query, sizeof(query), 
+                 "UPDATE users SET status = 'offline', last_seen = NOW() WHERE id = %d", 
+                 state.user_id);
+        PQexec(state.db_conn, query);
+    }
+    db_disconnect(state.db_conn);
+    close(client_fd);
+    return NULL;
+}

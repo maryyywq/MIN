@@ -1,0 +1,30 @@
+#ifndef DB_H
+#define DB_H
+
+#include <libpq-fe.h>
+#include <stdbool.h>
+
+PGconn* db_connect(const char *conninfo);
+void db_disconnect(PGconn *conn);
+
+bool db_register_user(PGconn *conn, const char *login, const char *password, const char *public_key);
+int db_check_credentials(PGconn *conn, const char *login, const char *password);
+int db_get_user_id(PGconn *conn, const char *login);
+
+bool db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const char *content);
+char* db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit);
+
+void db_log_event(PGconn *conn, const char *event_type, int user_id, const char *ip, const char *details);
+
+// Новые функции для профиля
+char* db_search_users(PGconn *conn, const char *query, int exclude_user_id);
+char* db_get_profile(PGconn *conn, int user_id);
+bool db_update_profile(PGconn *conn, int user_id, const char *display_name, const char *avatar_url);
+bool db_change_password(PGconn *conn, int user_id, const char *old_password, const char *new_password);
+
+// Функции для E2EE
+bool db_save_public_key(PGconn *conn, int user_id, const char *public_key);
+char* db_get_public_key(PGconn *conn, int user_id);
+bool db_update_public_key(PGconn *conn, int user_id, const char *public_key);
+
+#endif
