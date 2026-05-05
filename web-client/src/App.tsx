@@ -1,0 +1,222 @@
+import React, { useState, useEffect } from 'react';
+import { AuthProvider, useAuth } from '@/contexts/AuthContext';
+import { SocketProvider, useSocket } from '@/contexts/SocketContext';
+import { LanguageProvider, useLanguage } from '@/i18n/LanguageContext';
+import { E2EEProvider } from '@/contexts/E2EEContext';
+import { LoginForm } from '@/components/LoginForm';
+import { RegisterForm } from '@/components/RegisterForm';
+import { ChatList } from '@/components/ChatList';
+import { ChatArea } from '@/components/ChatArea';
+import { AuthLayout } from '@/components/AuthLayout';
+import { NewChatDialog } from '@/components/NewChatDialog';
+import { ProfilePage } from '@/components/ProfilePage';
+import { ConnectionError } from '@/components/ConnectionError';
+import { Button } from '@/components/ui/button';
+import { Toaster } from '@/components/ui/toast';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { motion, AnimatePresence } from 'framer-motion';
+import { Globe, UserPlus, User, LogOut } from 'lucide-react';
+
+const LanguageSwitcher: React.FC = () => {
+  const { language, setLanguage } = useLanguage();
+  const languages = [
+    { code: 'en', label: 'English' },
+    { code: 'ru', label: 'Русский' },
+  ];
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon">
+          <Globe className="h-5 w-5" />
+          <span className="sr-only">Switch language</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {languages.map((lang) => (
+          <DropdownMenuItem
+            key={lang.code}
+            onClick={() => setLanguage(lang.code as 'en' | 'ru')}
+            className={language === lang.code ? 'bg-accent' : ''}
+          >
+            {lang.label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+};
+
+const AppContent: React.FC = () => {
+  const { user, logout, isNewUser, clearNewUserFlag } = useAuth();
+  const { isConnected } = useSocket();
+  const { t } = useLanguage();
+  const [selectedChat, setSelectedChat] = useState<string | null>(null);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [contacts, setContacts] = useState<{ id: number; name: string; status: 'online' | 'offline' | 'away' | 'busy' }[]>([]);
+  const [isNewChatOpen, setIsNewChatOpen] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
+
+  // При монтировании проверяем, нужно ли показывать профиль (только если isNewUser)
+  useEffect(() => {
+    if (user && isNewUser) {
+      setShowProfile(true);
+    }
+  }, [user, isNewUser]);
+
+  // При закрытии профиля сбрасываем флаг
+  const handleProfileBack = () => {
+    setShowProfile(false);
+    clearNewUserFlag();
+  };
+
+  useEffect(() => {
+    if (!user) {
+      document.title = `${t('appName')} - ${authMode === 'login' ? t('auth.login') : t('auth.register')}`;
+    } else {
+      document.title = `${t('appName')} - ${user.displayName || user.username}`;
+    }
+  }, [user, authMode, t]);
+
+  if (!isConnected) {
+    return <ConnectionError />;
+  }
+
+  if (!user) {
+    return (
+      <>
+        <LanguageSwitcher />
+        <AuthLayout title={authMode === 'login' ? t('auth.login') : t('auth.register')}>
+          <AnimatePresence mode="wait">
+            {authMode === 'login' ? (
+              <motion.div
+                key="login"
+                initial={{ opacity: 0, x: -20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 20 }}
+                transition={{ duration: 0.2 }}
+              >
+                <LoginForm />
+                <p className="text-center mt-6 text-sm text-muted-foreground">
+                  {t('auth.noAccount')}{' '}
+                  <button
+                    onClick={() => setAuthMode('register')}
+                    className="text-primary hover:underline font-medium"
+                  >
+                    {t('auth.registerButton')}
+                  </button>
+                </p>
+              </motion.div>
+            ) : (
+              <motion.div
+                key="register"
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -20 }}
+                transition={{ duration: 0.2 }}
+              >
+                <RegisterForm />
+                <p className="text-center mt-6 text-sm text-muted-foreground">
+                  {t('auth.hasAccount')}{' '}
+                  <button
+                    onClick={() => setAuthMode('login')}
+                    className="text-primary hover:underline font-medium"
+                  >
+                    {t('auth.loginButton')}
+                  </button>
+                </p>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </AuthLayout>
+      </>
+    );
+  }
+
+  if (showProfile) {
+    return <ProfilePage onBack={handleProfileBack} />;
+  }
+
+  return (
+    <div className="flex h-screen">
+      <div className="w-80 border-r flex flex-col bg-card">
+        <div className="p-4 border-b space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <h1 className="font-semibold">{t('appName')}</h1>
+            </div>
+            <div className="flex items-center gap-1">
+              <LanguageSwitcher />
+              <Button variant="ghost" size="icon" onClick={() => setShowProfile(true)}>
+                <User className="h-5 w-5" />
+              </Button>
+              <Button variant="ghost" size="icon" onClick={logout}>
+                <LogOut className="h-5 w-5" />
+              </Button>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-full"
+              onClick={() => setIsNewChatOpen(true)}
+            >
+              <UserPlus className="h-4 w-4 mr-2" />
+              {t('chat.newChat')}
+            </Button>
+          </div>
+        </div>
+        <div className="flex-1 overflow-hidden">
+          <ChatList
+            chats={contacts}
+            selectedChatId={selectedChat ? parseInt(selectedChat) : null}
+            onSelectChat={(id) => setSelectedChat(contacts.find(c => c.id === id)?.name || null)}
+          />
+        </div>
+      </div>
+      <div className="flex-1 flex flex-col">
+        {selectedChat ? (
+          <ChatArea recipient={selectedChat} currentUser={user.username} />
+        ) : (
+          <div className="flex-1 flex items-center justify-center text-muted-foreground">
+            <p>{t('chat.selectChat')}</p>
+          </div>
+        )}
+      </div>
+
+      <NewChatDialog
+        isOpen={isNewChatOpen}
+        onClose={() => setIsNewChatOpen(false)}
+        onChatCreated={(username) => {
+          setSelectedChat(username);
+          if (!contacts.find(c => c.name === username)) {
+            setContacts(prev => [...prev, { id: Date.now(), name: username, status: 'offline' }]);
+          }
+        }}
+      />
+    </div>
+  );
+};
+
+function App() {
+  return (
+    <LanguageProvider>
+      <SocketProvider>
+        <E2EEProvider>
+          <AuthProvider>
+            <AppContent />
+            <Toaster />
+          </AuthProvider>
+        </E2EEProvider>
+      </SocketProvider>
+    </LanguageProvider>
+  );
+}
+
+export default App;

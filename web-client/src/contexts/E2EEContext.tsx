@@ -1,0 +1,99 @@
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import { e2ee } from '@/services/e2ee';
+import { useSocket } from './SocketContext';
+
+interface E2EEContextValue {
+  isReady: boolean;
+  hasKeys: boolean;
+  publicKey: string | null;
+  generateKeys: () => Promise<{ publicKey: string; privateKey: string }>;
+  getPublicKeyForUser: (username: string) => Promise<string | null>;
+  encryptForUser: (message: string, username: string) => Promise<string>;
+  decryptFromUser: (encrypted: string, senderUsername: string) => Promise<string>;
+}
+
+const E2EEContext = createContext<E2EEContextValue | null>(null);
+
+export const E2EEProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [isReady, setIsReady] = useState(false);
+  const { send, on, off } = useSocket();
+  const [pendingRequests, setPendingRequests] = useState<Map<string, (key: string | null) => void>>(new Map());
+
+  useEffect(() => {
+    e2ee.init().then(() => setIsReady(true));
+
+    const handlePublicKey = (payload: string) => {
+      const [username, key] = payload.split(' ');
+      const resolver = pendingRequests.get(username);
+      if (resolver) {
+        resolver(key);
+        setPendingRequests(prev => {
+          const next = new Map(prev);
+          next.delete(username);
+          return next;
+        });
+      }
+    };
+
+    on('PUBLIC_KEY', handlePublicKey);
+    return () => off('PUBLIC_KEY');
+  }, [on, off, pendingRequests]);
+
+  const generateKeys = async () => {
+    const keys = e2ee.generateAndSaveKeyPair();
+    return keys;
+  };
+
+  const getPublicKeyForUser = async (username: string): Promise<string | null> => {
+    // Проверить кэш (можно добавить localStorage с expiry)
+    return new Promise((resolve) => {
+      setPendingRequests(prev => new Map(prev).set(username, resolve));
+      send(`GET_PUBLIC_KEY ${username}`);
+      // Таймаут 5 секунд
+      setTimeout(() => {
+        if (pendingRequests.has(username)) {
+          resolve(null);
+          setPendingRequests(prev => {
+            const next = new Map(prev);
+            next.delete(username);
+            return next;
+          });
+        }
+      }, 5000);
+    });
+  };
+
+  const encryptForUser = async (message: string, username: string): Promise<string> => {
+    const recipientKey = await getPublicKeyForUser(username);
+    if (!recipientKey) throw new Error(`No public key for ${username}`);
+    return e2ee.encryptMessage(message, recipientKey);
+  };
+
+  const decryptFromUser = async (encrypted: string, senderUsername: string): Promise<string> => {
+    const senderKey = await getPublicKeyForUser(senderUsername);
+    if (!senderKey) throw new Error(`No public key for ${senderUsername}`);
+    return e2ee.decryptMessage(encrypted, senderKey);
+  };
+
+  return (
+    <E2EEContext.Provider
+      value={{
+        isReady,
+        hasKeys: e2ee.hasKeys(),
+        publicKey: e2ee.getPublicKey(),
+        generateKeys,
+        getPublicKeyForUser,
+        encryptForUser,
+        decryptFromUser,
+      }}
+    >
+      {children}
+    </E2EEContext.Provider>
+  );
+};
+
+export const useE2EE = () => {
+  const ctx = useContext(E2EEContext);
+  if (!ctx) throw new Error('useE2EE must be used within E2EEProvider');
+  return ctx;
+};
