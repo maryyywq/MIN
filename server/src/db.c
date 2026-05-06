@@ -128,7 +128,7 @@ int db_get_user_id(PGconn *conn, const char *login) {
     return user_id;
 }
 
-bool db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const char *content) {
+int db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const char *content) {
     // Шаг 1: получить или создать личный чат
     char stmt[256];
     snprintf(stmt, sizeof(stmt), "SELECT get_or_create_private_chat(%d, %d)", sender_id, recipient_id);
@@ -137,7 +137,7 @@ bool db_save_private_message(PGconn *conn, int sender_id, int recipient_id, cons
     if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) == 0) {
         logger_write("Failed to get/create private chat: %s", PQerrorMessage(conn));
         PQclear(res);
-        return false;
+        return 0;
     }
     int chat_id = atoi(PQgetvalue(res, 0, 0));
     PQclear(res);
@@ -156,7 +156,7 @@ bool db_save_private_message(PGconn *conn, int sender_id, int recipient_id, cons
     if (PQresultStatus(res) != PGRES_TUPLES_OK) {
         logger_write("Failed to save message: %s", PQerrorMessage(conn));
         PQclear(res);
-        return false;
+        return 0;
     }
 
     int message_id = atoi(PQgetvalue(res, 0, 0));
@@ -173,7 +173,7 @@ bool db_save_private_message(PGconn *conn, int sender_id, int recipient_id, cons
         3, NULL, stat_params, NULL, NULL, 0);
     PQclear(res);
 
-    return true;
+    return message_id;
 }
 
 char* db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit) {
@@ -387,15 +387,17 @@ char* db_get_chats(PGconn *conn, int user_id) {
         "SELECT json_agg(row_to_json(t)) FROM ("
         "SELECT pc.id, "
         "CASE WHEN pc.user1_id = %d THEN u2.username ELSE u1.username END AS other_username, "
-        "COALESCE(u2.status, 'offline') AS status "
+        "CASE WHEN pc.user1_id = %d THEN u2.display_name ELSE u1.display_name END AS other_display_name, "
+        "CASE WHEN pc.user1_id = %d THEN u2.avatar_url ELSE u1.avatar_url END AS other_avatar_url, "
+        "CASE WHEN pc.user1_id = %d THEN u2.status ELSE u1.status END AS other_status, "
+        "CASE WHEN pc.user1_id = %d THEN u2.last_seen ELSE u1.last_seen END AS other_last_seen "
         "FROM private_chats pc "
         "JOIN users u1 ON pc.user1_id = u1.id "
         "JOIN users u2 ON pc.user2_id = u2.id "
         "WHERE pc.user1_id = %d OR pc.user2_id = %d"
-        ") t", user_id, user_id, user_id);
+        ") t", 
+        user_id, user_id, user_id, user_id, user_id, user_id, user_id);
     
-    logger_write("db_get_chats: %s", stmt);   // ← добавить логирование запроса
-
     PGresult *res = PQexec(conn, stmt);
     char *result = strdup("[]");
     
@@ -407,7 +409,6 @@ char* db_get_chats(PGconn *conn, int user_id) {
                 result = strdup(json);
             }
         }
-        logger_write("db_get_chats result: %s", result);  // ← результат
     } else {
         logger_write("db_get_chats query failed: %s", PQerrorMessage(conn));
     }

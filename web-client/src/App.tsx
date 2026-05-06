@@ -57,29 +57,37 @@ const AppContent: React.FC = () => {
   const { t } = useLanguage();
   const [selectedChat, setSelectedChat] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [contacts, setContacts] = useState<{ id: number; name: string; status: 'online' | 'offline' | 'away' | 'busy' }[]>([]);
+  const [contacts, setContacts] = useState<{
+    id: number;
+    name: string;
+    username: string;
+    avatar?: string;
+    status: 'online' | 'offline' | 'away' | 'busy';
+    lastSeen?: string;
+  }[]>([]);
   const [isNewChatOpen, setIsNewChatOpen] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [chatsRequested, setChatsRequested] = useState(false);
 
-  // Сброс флага запроса чатов при разлогине
   useEffect(() => {
     if (!user) setChatsRequested(false);
   }, [user]);
 
-  // Регистрируем обработчик CHATS как можно раньше
   useEffect(() => {
     const handleChats = (payload: string, multiline?: string) => {
-      console.log('📋 CHATS payload:', payload, 'multiline:', multiline);
       const jsonStr = (payload && (payload.startsWith('[') || payload.startsWith('{'))) ? payload : (multiline || '');
       if (jsonStr) {
         try {
           const chats = JSON.parse(jsonStr);
           setContacts(chats.map((c: any) => ({
             id: c.id,
-            name: c.other_username,
-            status: c.status || 'offline'
+            name: c.other_display_name || c.other_username,
+            username: c.other_username,
+            avatar: c.other_avatar_url,
+            status: c.other_status || 'offline',
+            lastSeen: c.other_last_seen,
           })));
+          console.log('📋 Loaded chats:', chats);
         } catch (e) {
           console.error('Failed to parse chats', e);
           setContacts([]);
@@ -88,47 +96,19 @@ const AppContent: React.FC = () => {
         setContacts([]);
       }
     };
-
-    const handleJson = (_: string, multiline?: string) => {
-      if (multiline && multiline.startsWith('[')) {
-        // Это может быть список чатов
-        try {
-          const chats = JSON.parse(multiline);
-          if (Array.isArray(chats) && chats.length > 0 && chats[0].other_username) {
-            console.log('📋 Parsed chats from JSON:', chats);
-            setContacts(chats.map((c: any) => ({
-              id: c.id,
-              name: c.other_username,
-              status: c.status || 'offline'
-            })));
-          }
-        } catch (e) {}
-      }
-    };
-
     on('CHATS', handleChats);
-    on('JSON', handleJson);
-    return () => {
-      off('CHATS');
-      off('JSON');
-    };
+    return () => off('CHATS');
   }, [on, off]);
 
-  // Обработчик нового чата
   useEffect(() => {
     const handleNewChat = (payload: string) => {
-      const username = payload.trim();
-      console.log('📨 NEW_CHAT received for:', username);
-      setContacts(prev => {
-        if (prev.find(c => c.name === username)) return prev;
-        return [...prev, { id: Date.now(), name: username, status: 'offline' }];
-      });
+      console.log('📨 NEW_CHAT received for:', payload.trim());
+      send('GET_CHATS');
     };
     on('NEW_CHAT', handleNewChat);
     return () => off('NEW_CHAT');
-  }, [on, off]);
+  }, [on, off, send]);
 
-  // Запрашиваем чаты при подключении и наличии пользователя
   useEffect(() => {
     if (user && isConnected && !chatsRequested) {
       console.log('📤 Sending GET_CHATS');
@@ -137,20 +117,27 @@ const AppContent: React.FC = () => {
     }
   }, [user, isConnected, chatsRequested, send]);
 
-  // Обработчик создания чата
   const handleCreateChat = useCallback((username: string) => {
-    const existing = contacts.find(c => c.name === username);
+    const existing = contacts.find(c => c.username === username);
     if (existing) {
       setSelectedChat(username);
     } else {
       send(`CREATE_CHAT ${username}`);
-      setContacts(prev => [...prev, { id: Date.now(), name: username, status: 'offline' }]);
+      setContacts(prev => [...prev, {
+        id: Date.now(),
+        name: username,
+        username: username,
+        status: 'offline',
+      }]);
       setSelectedChat(username);
     }
     setIsNewChatOpen(false);
   }, [contacts, send]);
 
-  // Установка заголовка страницы
+  const handleSelectChat = (username: string) => {
+    setSelectedChat(username);
+  };
+
   useEffect(() => {
     if (!user) {
       document.title = `${t('appName')} - ${authMode === 'login' ? t('auth.login') : t('auth.register')}`;
@@ -159,7 +146,6 @@ const AppContent: React.FC = () => {
     }
   }, [user, authMode, t]);
 
-  // Показываем профиль только после регистрации
   useEffect(() => {
     if (user && isNewUser) {
       setShowProfile(true);
@@ -239,16 +225,15 @@ const AppContent: React.FC = () => {
         </div>
         <div className="flex-1 overflow-hidden">
           <ChatList
-            key={`chatlist-${contacts.length}`}
             chats={contacts}
-            selectedChatId={selectedChat ? parseInt(selectedChat) : null}
-            onSelectChat={(id) => setSelectedChat(contacts.find(c => c.id === id)?.name || null)}
+            selectedChatId={selectedChat ? contacts.find(c => c.username === selectedChat)?.id || null : null}
+            onSelectChat={(id) => handleSelectChat(contacts.find(c => c.id === id)?.username || '')}
           />
         </div>
       </div>
       <div className="flex-1 flex flex-col">
         {selectedChat ? (
-          <ChatArea recipient={selectedChat} currentUser={user.username} />
+          <ChatArea recipient={selectedChat} currentUserId={user.id} currentUser={user.username} contacts={contacts} />
         ) : (
           <div className="flex-1 flex items-center justify-center text-muted-foreground">
             <p>{t('chat.selectChat')}</p>
@@ -259,7 +244,7 @@ const AppContent: React.FC = () => {
         isOpen={isNewChatOpen}
         onClose={() => setIsNewChatOpen(false)}
         onChatCreated={handleCreateChat}
-        existingChats={contacts.map(c => c.name)}
+        existingChats={contacts.map(c => c.username)}
       />
     </div>
   );

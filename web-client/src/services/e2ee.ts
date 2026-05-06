@@ -56,52 +56,28 @@ class E2EEService {
     return keys;
   }
 
-  encryptMessage(
-    message: string,
-    recipientPublicKeyBase64: string
-  ): string {
+  encryptMessage(message: string, recipientPublicKeyBase64: string): string {
     if (!this.ready) throw new Error('Sodium not ready');
     if (!this.privateKey) throw new Error('Private key not available');
-
     const recipientPublicKey = sodium.from_base64(recipientPublicKeyBase64);
     const senderPrivateKey = sodium.from_base64(this.privateKey);
-
     const nonce = sodium.randombytes_buf(sodium.crypto_box_NONCEBYTES);
-    const ciphertext = sodium.crypto_box_easy(
-      message,
-      nonce,
-      recipientPublicKey,
-      senderPrivateKey
-    );
-
+    const ciphertext = sodium.crypto_box_easy(message, nonce, recipientPublicKey, senderPrivateKey);
     const combined = new Uint8Array(nonce.length + ciphertext.length);
     combined.set(nonce, 0);
     combined.set(ciphertext, nonce.length);
-
     return sodium.to_base64(combined);
   }
 
-  decryptMessage(
-    encryptedBase64: string,
-    senderPublicKeyBase64: string
-  ): string {
+  decryptMessage(encryptedBase64: string, senderPublicKeyBase64: string): string {
     if (!this.ready) throw new Error('Sodium not ready');
     if (!this.privateKey) throw new Error('Private key not available');
-
     const combined = sodium.from_base64(encryptedBase64);
     const senderPublicKey = sodium.from_base64(senderPublicKeyBase64);
     const recipientPrivateKey = sodium.from_base64(this.privateKey);
-
     const nonce = combined.slice(0, sodium.crypto_box_NONCEBYTES);
     const ciphertext = combined.slice(sodium.crypto_box_NONCEBYTES);
-
-    return sodium.crypto_box_open_easy(
-      ciphertext,
-      nonce,
-      senderPublicKey,
-      recipientPrivateKey,
-      'text'
-    );
+    return sodium.crypto_box_open_easy(ciphertext, nonce, senderPublicKey, recipientPrivateKey, 'text');
   }
 
   clearKeys(): void {

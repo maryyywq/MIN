@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { useSocket } from './SocketContext';
 import { useE2EE } from './E2EEContext';
+import { e2ee } from '@/services/e2ee';
 import toast from 'react-hot-toast';
 import { useLanguage } from '@/i18n/LanguageContext';
 
@@ -34,6 +35,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const { t } = useLanguage();
   const { generateKeys, hasKeys, publicKey } = useE2EE();
   const autoLoginAttemptedRef = useRef(false);
+  const expectProfileJsonRef = useRef(false);
 
   const applyProfileJson = (jsonStr: string) => {
     try {
@@ -66,13 +68,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [isConnected]);
 
+  // Регистрируем обработчики
   useEffect(() => {
     const handleOk = (payload: string) => {
-      if (payload.startsWith('Login successful')) {
+      // Проверяем, является ли payload числом (ID пользователя)
+      if (/^\d+$/.test(payload)) {
+        const uid = parseInt(payload, 10);
         const username = localStorage.getItem('pending_login') || localStorage.getItem('saved_username');
         const isAutoLogin = localStorage.getItem('auto_login_after_register') === 'true';
         if (username) {
-          setUser({ id: 0, username });
+          setUser({ id: uid, username });
+          send('GET_PROFILE');
+          localStorage.removeItem('pending_login');
+          if (!isAutoLogin) toast.success(t('auth.loginSuccess'));
+          localStorage.removeItem('auto_login_after_register');
+
+          // Убедимся, что у пользователя есть ключи E2EE
+          e2ee.init().then(() => {
+            if (!e2ee.hasKeys()) {
+              const keys = e2ee.generateAndSaveKeyPair();
+              send(`UPDATE_PUBLIC_KEY ${keys.publicKey}`);
+            } else {
+              // Ключи уже есть, можно обновить на сервере (опционально)
+              send(`UPDATE_PUBLIC_KEY ${e2ee.getPublicKey()}`);
+            }
+          });
+        }
+        setError(null);
+      } else if (payload.startsWith('Login successful')) {
+        // Обратная совместимость со старым форматом (без ID)
+        const username = localStorage.getItem('pending_login') || localStorage.getItem('saved_username');
+        const isAutoLogin = localStorage.getItem('auto_login_after_register') === 'true';
+        if (username) {
+          setUser({ id: 0, username }); // ID неизвестен
           send('GET_PROFILE');
           localStorage.removeItem('pending_login');
           if (!isAutoLogin) toast.success(t('auth.loginSuccess'));
@@ -101,12 +129,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const handleProfile = (payload: string) => {
       console.log('🔍 PROFILE received:', payload);
-      // Теперь сервер отправляет "PROFILE {json}", поэтому payload уже содержит JSON
       if (payload.startsWith('{')) {
         applyProfileJson(payload);
-      } else {
-        // На случай, если JSON отдельной строкой (старый вариант) – но мы уже не используем
-        console.warn('PROFILE without JSON in payload, ignoring');
       }
     };
 
@@ -117,10 +141,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setError(payload);
     };
 
-    // Оставляем обработчик JSON на случай, если сервер пришлёт чистый JSON без статуса
     const handleJson = (_: string, multiline?: string) => {
       const jsonStr = multiline || '';
-      if (jsonStr.includes('display_name') || jsonStr.includes('avatar_url')) {
+      if (expectProfileJsonRef.current) {
+        applyProfileJson(jsonStr);
+        expectProfileJsonRef.current = false;
+      } else if (jsonStr.includes('display_name') || jsonStr.includes('avatar_url')) {
         applyProfileJson(jsonStr);
       }
     };

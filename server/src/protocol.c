@@ -127,7 +127,10 @@ void process_command(client_state_t *state, char *cmd) {
             if (state->wsi != NULL) {
                 add_active_user(uid, state->wsi);
             }
-            send_response(state, "OK", "Login successful");
+            // Отправляем ID пользователя в ответе
+            char resp[16];
+            snprintf(resp, sizeof(resp), "%d", uid);
+            send_response(state, "OK", resp);
             db_log_event(state->db_conn, "user_login", uid, NULL, NULL);
             char query[128];
             snprintf(query, sizeof(query), 
@@ -235,8 +238,24 @@ void process_command(client_state_t *state, char *cmd) {
             send_response(state, "ERROR", "Cannot send message to yourself");
             return;
         }
-        if (db_save_private_message(state->db_conn, state->user_id, recip_id, message)) {
-            send_response(state, "OK", "Message sent");
+
+        int sent_msg_id = db_save_private_message(state->db_conn, state->user_id, recip_id, message);
+        if (sent_msg_id > 0) {
+            // Подтверждение отправителю с ID сообщения
+            char msg_id_str[16];
+            snprintf(msg_id_str, sizeof(msg_id_str), "%d", sent_msg_id);
+            send_response(state, "SENT", msg_id_str);
+
+            // Уведомить получателя (если онлайн) о новом сообщении
+            struct lws *recip_wsi = get_wsi_by_user_id(recip_id);
+            if (recip_wsi) {
+                client_state_t *recip_state = (client_state_t *)lws_wsi_user(recip_wsi);
+                if (recip_state) {
+                    char notif[128];
+                    snprintf(notif, sizeof(notif), "%s", state->login);
+                    send_response(recip_state, "NEW_MESSAGE", notif);
+                }
+            }
         } else {
             send_response(state, "ERROR", "Failed to save message");
         }
@@ -263,8 +282,11 @@ void process_command(client_state_t *state, char *cmd) {
         }
         char *history = db_get_private_history(state->db_conn, state->user_id, other_id, limit);
         if (history) {
-            send_response(state, "OK", "History follows:");
-            send_multiline(state, history);
+            char *response = malloc(strlen(history) + 15);
+            sprintf(response, "HISTORY %s", history);
+            send_raw(state, response, strlen(response));
+            send_raw(state, "\n", 1);
+            free(response);
             free(history);
         } else {
             send_response(state, "ERROR", "Failed to retrieve history");
@@ -311,7 +333,9 @@ void process_command(client_state_t *state, char *cmd) {
         }
         char *public_key = db_get_public_key(state->db_conn, user_id);
         if (public_key) {
-            send_response(state, "PUBLIC_KEY", public_key);
+            char response[BUFFER_SIZE];
+            snprintf(response, sizeof(response), "%s %s", username, public_key);
+            send_response(state, "PUBLIC_KEY", response);
             free(public_key);
         } else {
             send_response(state, "ERROR", "Public key not found");

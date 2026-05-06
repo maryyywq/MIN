@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
 import { e2ee } from '@/services/e2ee';
 import { useSocket } from './SocketContext';
 
@@ -17,27 +17,28 @@ const E2EEContext = createContext<E2EEContextValue | null>(null);
 export const E2EEProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isReady, setIsReady] = useState(false);
   const { send, on, off } = useSocket();
-  const [pendingRequests, setPendingRequests] = useState<Map<string, (key: string | null) => void>>(new Map());
+  const keyCache = useRef<Map<string, string>>(new Map());
+  const pendingRequests = useRef<Map<string, (key: string | null) => void>>(new Map());
 
   useEffect(() => {
     e2ee.init().then(() => setIsReady(true));
 
     const handlePublicKey = (payload: string) => {
-      const [username, key] = payload.split(' ');
-      const resolver = pendingRequests.get(username);
+      const spaceIdx = payload.indexOf(' ');
+      if (spaceIdx === -1) return;
+      const username = payload.slice(0, spaceIdx);
+      const key = payload.slice(spaceIdx + 1);
+      keyCache.current.set(username, key);
+      const resolver = pendingRequests.current.get(username);
       if (resolver) {
         resolver(key);
-        setPendingRequests(prev => {
-          const next = new Map(prev);
-          next.delete(username);
-          return next;
-        });
+        pendingRequests.current.delete(username);
       }
     };
 
     on('PUBLIC_KEY', handlePublicKey);
     return () => off('PUBLIC_KEY');
-  }, [on, off, pendingRequests]);
+  }, [on, off]);
 
   const generateKeys = async () => {
     const keys = e2ee.generateAndSaveKeyPair();
@@ -45,21 +46,18 @@ export const E2EEProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const getPublicKeyForUser = async (username: string): Promise<string | null> => {
-    // Проверить кэш (можно добавить localStorage с expiry)
+    if (keyCache.current.has(username)) {
+      return keyCache.current.get(username)!;
+    }
     return new Promise((resolve) => {
-      setPendingRequests(prev => new Map(prev).set(username, resolve));
+      pendingRequests.current.set(username, resolve);
       send(`GET_PUBLIC_KEY ${username}`);
-      // Таймаут 5 секунд
       setTimeout(() => {
-        if (pendingRequests.has(username)) {
+        if (pendingRequests.current.has(username)) {
+          pendingRequests.current.delete(username);
           resolve(null);
-          setPendingRequests(prev => {
-            const next = new Map(prev);
-            next.delete(username);
-            return next;
-          });
         }
-      }, 5000);
+      }, 10000); // 10 секунд таймаут
     });
   };
 
@@ -72,20 +70,17 @@ export const E2EEProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const decryptFromUser = async (encrypted: string, senderUsername: string): Promise<string> => {
     const senderKey = await getPublicKeyForUser(senderUsername);
     if (!senderKey) throw new Error(`No public key for ${senderUsername}`);
-    return e2ee.decryptMessage(encrypted, senderKey);
+    try {
+      return e2ee.decryptMessage(encrypted, senderKey);
+    } catch (e) {
+      // Если расшифровка не удалась — возвращаем исходную строку (возможно, сообщение не было зашифровано)
+      return encrypted;
+    }
   };
 
   return (
     <E2EEContext.Provider
-      value={{
-        isReady,
-        hasKeys: e2ee.hasKeys(),
-        publicKey: e2ee.getPublicKey(),
-        generateKeys,
-        getPublicKeyForUser,
-        encryptForUser,
-        decryptFromUser,
-      }}
+      value={{ isReady, hasKeys: e2ee.hasKeys(), publicKey: e2ee.getPublicKey(), generateKeys, getPublicKeyForUser, encryptForUser, decryptFromUser }}
     >
       {children}
     </E2EEContext.Provider>

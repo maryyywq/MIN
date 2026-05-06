@@ -11,7 +11,7 @@ bool db_register_user(PGconn *conn, const char *login, const char *password, con
 int db_check_credentials(PGconn *conn, const char *login, const char *password);
 int db_get_user_id(PGconn *conn, const char *login);
 
-bool db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const char *content);
+int db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const char *content);
 char* db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit);
 
 void db_log_event(PGconn *conn, const char *event_type, int user_id, const char *ip, const char *details);
