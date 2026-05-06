@@ -5,27 +5,28 @@ export interface ServerResponse {
 }
 
 export function parseServerMessage(raw: string): ServerResponse {
-  const line = raw.trim();
-  if (!line) return { status: '', payload: '', multiline: undefined };
-
-  // Если строка начинается с '{' или '[', это JSON
-  if (line.startsWith('{') || line.startsWith('[')) {
-    return { status: 'JSON', payload: '', multiline: line };
+  const trimmed = raw.trim();
+  // Если сообщение начинается с '{' или '[', считаем его JSON без статуса
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return {
+      status: 'JSON',
+      payload: '',
+      multiline: trimmed
+    };
   }
 
-  const spaceIndex = line.indexOf(' ');
+  // Ищем первый пробел для разделения статуса и payload
+  const spaceIndex = trimmed.indexOf(' ');
   if (spaceIndex === -1) {
-    // Статус без дополнительного текста (например, "WELCOME")
-    return { status: line, payload: '', multiline: undefined };
+    return {
+      status: trimmed,
+      payload: '',
+      multiline: undefined
+    };
   }
 
-  const status = line.slice(0, spaceIndex);
-  const rest = line.slice(spaceIndex + 1).trim();
-  
-  // Если остаток начинается с '{' или '[', считаем его multiline JSON
-  if (rest.startsWith('{') || rest.startsWith('[')) {
-    return { status, payload: '', multiline: rest };
-  }
-  
-  return { status, payload: rest, multiline: undefined };
+  const status = trimmed.slice(0, spaceIndex);
+  const payload = trimmed.slice(spaceIndex + 1);
+  // multiline отсутствует, так как все данные в одной строке
+  return { status, payload, multiline: undefined };
 }

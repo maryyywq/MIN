@@ -56,9 +56,13 @@ export default {
     updatePassword: "Update Password",
     passwordChanged: "Password changed successfully",
     passwordError: "Failed to change password",
+    clickToChangeAvatar: "Click the camera icon to change avatar",
+    invalidImageType: "Please select an image file",
+    imageTooLarge: "Image is too large. Maximum size is 1 MB",
   },
   common: {
     loading: "Loading...",
     cancel: "Cancel",
+    saving: "Saving...",
   }
 };

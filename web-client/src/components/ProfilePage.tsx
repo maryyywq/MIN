@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { Button } from '@/components/ui/button';
@@ -10,10 +10,13 @@ import { z } from 'zod';
 import toast from 'react-hot-toast';
 import { motion } from 'framer-motion';
 import { ArrowLeft, Camera, KeyRound } from 'lucide-react';
+import { useSocket } from '@/contexts/SocketContext';
 
 interface ProfilePageProps {
   onBack: () => void;
 }
+
+const MAX_AVATAR_SIZE = 1024 * 1024; // 1 MB
 
 const profileSchema = z.object({
   displayName: z.string().min(1, 'Display name is required').max(50),
@@ -35,8 +38,11 @@ type PasswordFormData = z.infer<typeof passwordSchema>;
 export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
   const { user, updateProfile, changePassword } = useAuth();
   const { t } = useLanguage();
+  const { send } = useSocket();
   const [isChangingPassword, setIsChangingPassword] = useState(false);
   const [avatarPreview, setAvatarPreview] = useState<string | undefined>(user?.avatar);
+  const [isUploading, setIsUploading] = useState(false);
+  const [imageError, setImageError] = useState(false);
 
   const profileForm = useForm<ProfileFormData>({
     resolver: zodResolver(profileSchema),
@@ -45,6 +51,21 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
       avatar: user?.avatar || '',
     },
   });
+
+  useEffect(() => {
+    send('GET_PROFILE');
+  }, [send]);
+
+  useEffect(() => {
+    if (user) {
+      profileForm.reset({
+        displayName: user.displayName || '',
+        avatar: user.avatar || '',
+      });
+      setAvatarPreview(user.avatar);
+      setImageError(false);
+    }
+  }, [user, profileForm]);
 
   const passwordForm = useForm<PasswordFormData>({
     resolver: zodResolver(passwordSchema),
@@ -56,11 +77,17 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
   });
 
   const onProfileSubmit = async (data: ProfileFormData) => {
+    setIsUploading(true);
     try {
-      await updateProfile(data);
+      await updateProfile({ 
+        displayName: data.displayName,
+        avatar: data.avatar 
+      });
       toast.success(t('profile.updateSuccess'));
     } catch (error) {
       toast.error(t('profile.updateError'));
+    } finally {
+      setIsUploading(false);
     }
   };
 
@@ -77,15 +104,30 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
 
   const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const base64 = reader.result as string;
-        setAvatarPreview(base64);
-        profileForm.setValue('avatar', base64);
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+      toast.error(t('profile.invalidImageType'));
+      return;
     }
+
+    if (file.size > MAX_AVATAR_SIZE) {
+      toast.error(t('profile.imageTooLarge'));
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const base64 = reader.result as string;
+      setAvatarPreview(base64);
+      profileForm.setValue('avatar', base64, { shouldDirty: true });
+      setImageError(false);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleImageError = () => {
+    setImageError(true);
   };
 
   if (!user) return null;
@@ -110,15 +152,20 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
               <div className="flex flex-col items-center gap-4">
                 <div className="relative">
                   <div className="w-24 h-24 rounded-full bg-primary/10 flex items-center justify-center overflow-hidden border-2 border-border">
-                    {avatarPreview ? (
-                      <img src={avatarPreview} alt="Avatar" className="w-full h-full object-cover" />
+                    {avatarPreview && !imageError ? (
+                      <img 
+                        src={avatarPreview} 
+                        alt="Avatar" 
+                        className="w-full h-full object-cover"
+                        onError={handleImageError}
+                      />
                     ) : (
                       <span className="text-3xl font-medium text-primary">
                         {user.username[0].toUpperCase()}
                       </span>
                     )}
                   </div>
-                  <label htmlFor="avatar-upload" className="absolute bottom-0 right-0 p-1 bg-primary rounded-full cursor-pointer">
+                  <label htmlFor="avatar-upload" className="absolute bottom-0 right-0 p-1 bg-primary rounded-full cursor-pointer hover:bg-primary/90 transition-colors">
                     <Camera className="h-4 w-4 text-primary-foreground" />
                     <input
                       id="avatar-upload"
@@ -126,9 +173,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
                       accept="image/*"
                       className="hidden"
                       onChange={handleAvatarChange}
+                      disabled={isUploading}
                     />
                   </label>
                 </div>
+                <p className="text-xs text-muted-foreground">{t('profile.clickToChangeAvatar')}</p>
               </div>
 
               <div className="space-y-2">
@@ -139,14 +188,14 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
 
               <div className="space-y-2">
                 <label className="text-sm font-medium">{t('profile.displayName')}</label>
-                <Input {...profileForm.register('displayName')} />
+                <Input {...profileForm.register('displayName')} disabled={isUploading} />
                 {profileForm.formState.errors.displayName && (
                   <p className="text-sm text-destructive">{profileForm.formState.errors.displayName.message}</p>
                 )}
               </div>
 
-              <Button type="submit" disabled={profileForm.formState.isSubmitting}>
-                {t('profile.saveChanges')}
+              <Button type="submit" disabled={isUploading || !profileForm.formState.isDirty}>
+                {isUploading ? t('common.saving') : t('profile.saveChanges')}
               </Button>
             </form>
           </CardContent>

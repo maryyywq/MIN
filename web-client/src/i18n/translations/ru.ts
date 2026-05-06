@@ -56,9 +56,13 @@ export default {
     updatePassword: "Обновить пароль",
     passwordChanged: "Пароль успешно изменён",
     passwordError: "Не удалось изменить пароль",
+    clickToChangeAvatar: "Нажмите на иконку камеры, чтобы изменить аватар",
+    invalidImageType: "Пожалуйста, выберите изображение",
+    imageTooLarge: "Изображение слишком большое. Максимальный размер 1 МБ",
   },
   common: {
     loading: "Загрузка...",
     cancel: "Отмена",
+    saving: "Сохранение...",
   }
 };

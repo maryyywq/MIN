@@ -18,23 +18,40 @@
 #include "logger.h"
 #include "config.h"
 
-#define BUFFER_SIZE 4096
+#define BUFFER_SIZE (256 * 1024)   // 256 КБ для команд
 
 extern server_config_t config;
 
+// Универсальная отправка сырых данных
 static void send_raw(client_state_t *state, const char *data, size_t len) {
     if (state->fd != -1) {
-        send(state->fd, data, len, 0);
+        ssize_t sent = send(state->fd, data, len, 0);
+        if (sent < 0) {
+            logger_write("send() failed: %s", strerror(errno));
+        }
     } else if (state->wsi) {
-        unsigned char buf[LWS_PRE + BUFFER_SIZE];
-        memcpy(&buf[LWS_PRE], data, len);
-        lws_write(state->wsi, &buf[LWS_PRE], len, LWS_WRITE_TEXT);
+        // Выделяем буфер с учётом LWS_PRE
+        unsigned char *buf = malloc(LWS_PRE + len);
+        if (!buf) {
+            logger_write("malloc failed in send_raw");
+            return;
+        }
+        memcpy(buf + LWS_PRE, data, len);
+        int written = lws_write(state->wsi, buf + LWS_PRE, len, LWS_WRITE_TEXT);
+        free(buf);
+        if (written < 0) {
+            logger_write("lws_write failed (error %d)", written);
+        }
     }
 }
 
 void send_response(client_state_t *state, const char *status, const char *message) {
     char buffer[BUFFER_SIZE];
     int len = snprintf(buffer, sizeof(buffer), "%s %s\n", status, message);
+    if (len < 0 || len >= (int)sizeof(buffer)) {
+        logger_write("send_response: snprintf truncated or failed");
+        return;
+    }
     send_raw(state, buffer, len);
 }
 

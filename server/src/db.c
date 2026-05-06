@@ -298,13 +298,27 @@ char* db_get_profile(PGconn *conn, int user_id) {
 }
 
 bool db_update_profile(PGconn *conn, int user_id, const char *display_name, const char *avatar_url) {
-    char stmt[1024];
+    char stmt[4096];
+    const char *params[3];
+    
+    // Используем параметризованный запрос, чтобы избежать проблем с кавычками в Base64
     snprintf(stmt, sizeof(stmt),
-        "UPDATE users SET display_name = COALESCE('%s', display_name), "
-        "avatar_url = COALESCE('%s', avatar_url) WHERE id = %d",
-        display_name ? display_name : "", avatar_url ? avatar_url : "", user_id);
-    PGresult *res = PQexec(conn, stmt);
+        "UPDATE users SET "
+        "display_name = COALESCE($1::text, display_name), "
+        "avatar_url = COALESCE($2::text, avatar_url) "
+        "WHERE id = $3");
+    
+    params[0] = display_name ? display_name : "";
+    params[1] = avatar_url ? avatar_url : "";
+    char user_id_str[16];
+    snprintf(user_id_str, sizeof(user_id_str), "%d", user_id);
+    params[2] = user_id_str;
+    
+    PGresult *res = PQexecParams(conn, stmt, 3, NULL, params, NULL, NULL, 0);
     bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    if (!ok) {
+        logger_write("db_update_profile failed: %s", PQerrorMessage(conn));
+    }
     PQclear(res);
     return ok;
 }

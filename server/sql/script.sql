@@ -1,4 +1,9 @@
+-- =====================================================
+-- Скрипт создания схемы БД мессенджера для PostgreSQL
+-- Версия: 1.0
+-- =====================================================
 
+-- Удаляем таблицы, если они уже существуют (для чистоты)
 DROP TABLE IF EXISTS attachments CASCADE;
 DROP TABLE IF EXISTS messages CASCADE;
 DROP TABLE IF EXISTS group_members CASCADE;

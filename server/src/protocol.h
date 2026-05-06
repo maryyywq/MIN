@@ -10,6 +10,9 @@ typedef struct client_state {
     int user_id;
     char login[64];
     PGconn *db_conn;
+    char *ws_buffer;
+    size_t ws_buffer_len;
+    size_t ws_buffer_capacity;
 } client_state_t;
 
 void process_command(client_state_t *state, char *cmd);

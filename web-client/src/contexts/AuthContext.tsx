@@ -34,11 +34,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const { t } = useLanguage();
   const { generateKeys, hasKeys, publicKey } = useE2EE();
 
+  // Флаг ожидания JSON профиля
+  const [expectProfileJson, setExpectProfileJson] = useState(false);
+
+  const applyProfileJson = (jsonStr: string) => {
+    try {
+      const profile = JSON.parse(jsonStr);
+      console.log('✅ Applying profile:', profile);
+      setUser(prev => prev ? {
+        ...prev,
+        displayName: profile.display_name,
+        avatar: profile.avatar_url
+      } : prev);
+    } catch (e) {
+      console.error('❌ Failed to parse profile JSON', e);
+    }
+  };
+
   useEffect(() => {
     const handleOk = (payload: string) => {
       if (payload.startsWith('Login successful')) {
         const username = localStorage.getItem('pending_login');
-        // Проверяем, был ли это автоматический вход после регистрации
         const isAutoLogin = localStorage.getItem('auto_login_after_register') === 'true';
         
         if (username) {
@@ -46,7 +62,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUser({ id: 0, username });
           localStorage.removeItem('pending_login');
           
-          // Показываем тост только если это обычный вход, а не автовход после регистрации
           if (!isAutoLogin) {
             toast.success(t('auth.loginSuccess'));
           }
@@ -57,7 +72,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setError(null);
         toast.success(t('auth.registerSuccess'));
         
-        // Устанавливаем флаг автоматического входа
         localStorage.setItem('auto_login_after_register', 'true');
         
         const pendingUsername = localStorage.getItem('pending_register_username');
@@ -76,12 +90,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
-    const handleProfile = (payload: string, multiline?: string) => {
-      if (payload.startsWith('Profile data') && multiline) {
-        try {
-          const profile = JSON.parse(multiline);
-          setUser(prev => prev ? { ...prev, displayName: profile.display_name, avatar: profile.avatar_url } : prev);
-        } catch (e) {}
+    const handleProfile = (payload: string) => {
+      console.log('🔍 PROFILE received:', payload);
+      if (payload.startsWith('Profile data')) {
+        setExpectProfileJson(true);
+      } else {
+        applyProfileJson(payload);
       }
     };
 
@@ -93,11 +107,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const handleJson = (_: string, multiline?: string) => {
-      if (multiline) {
-        try {
-          const profile = JSON.parse(multiline);
-          setUser(prev => prev ? { ...prev, displayName: profile.display_name, avatar: profile.avatar_url } : prev);
-        } catch (e) {}
+      const jsonStr = multiline || '';
+      console.log('🔍 JSON received, expectProfile:', expectProfileJson, jsonStr.substring(0, 100));
+      if (expectProfileJson) {
+        applyProfileJson(jsonStr);
+        setExpectProfileJson(false);
       }
     };
 
@@ -114,7 +128,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       off('JSON');
       off('BYE');
     };
-  }, [on, off, t, send]);
+  }, [on, off, t, send, expectProfileJson]);
 
   const register = async (username: string, password: string) => {
     if (!isConnected) throw new Error('Not connected');
