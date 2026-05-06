@@ -27,4 +27,7 @@ bool db_save_public_key(PGconn *conn, int user_id, const char *public_key);
 char* db_get_public_key(PGconn *conn, int user_id);
 bool db_update_public_key(PGconn *conn, int user_id, const char *public_key);
 
+char* db_get_chats(PGconn *conn, int user_id);
+int db_get_private_chat_id(PGconn *conn, int user1, int user2);
+
 #endif

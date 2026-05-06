@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { useSocket } from './SocketContext';
 import { useE2EE } from './E2EEContext';
 import toast from 'react-hot-toast';
@@ -13,7 +13,7 @@ interface User {
 
 interface AuthContextValue {
   user: User | null;
-  login: (username: string, password: string) => Promise<void>;
+  login: (username: string, password: string, remember?: boolean) => Promise<void>;
   register: (username: string, password: string) => Promise<void>;
   logout: () => void;
   updateProfile: (data: { displayName?: string; avatar?: string }) => Promise<void>;
@@ -33,47 +33,56 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const { send, on, off, isConnected } = useSocket();
   const { t } = useLanguage();
   const { generateKeys, hasKeys, publicKey } = useE2EE();
-
-  // Флаг ожидания JSON профиля
-  const [expectProfileJson, setExpectProfileJson] = useState(false);
+  const autoLoginAttemptedRef = useRef(false);
 
   const applyProfileJson = (jsonStr: string) => {
     try {
       const profile = JSON.parse(jsonStr);
       console.log('✅ Applying profile:', profile);
-      setUser(prev => prev ? {
-        ...prev,
-        displayName: profile.display_name,
-        avatar: profile.avatar_url
-      } : prev);
+      setUser(prev => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          displayName: profile.display_name,
+          avatar: profile.avatar_url
+        };
+      });
     } catch (e) {
       console.error('❌ Failed to parse profile JSON', e);
     }
   };
 
+  // Автоматический вход при наличии сохранённых данных
+  useEffect(() => {
+    if (!isConnected || autoLoginAttemptedRef.current) return;
+    const savedUsername = localStorage.getItem('saved_username');
+    const savedPassword = localStorage.getItem('saved_password');
+    if (savedUsername && savedPassword) {
+      autoLoginAttemptedRef.current = true;
+      login(savedUsername, savedPassword, true).catch(() => {
+        localStorage.removeItem('saved_username');
+        localStorage.removeItem('saved_password');
+      });
+    }
+  }, [isConnected]);
+
   useEffect(() => {
     const handleOk = (payload: string) => {
       if (payload.startsWith('Login successful')) {
-        const username = localStorage.getItem('pending_login');
+        const username = localStorage.getItem('pending_login') || localStorage.getItem('saved_username');
         const isAutoLogin = localStorage.getItem('auto_login_after_register') === 'true';
-        
         if (username) {
-          send('GET_PROFILE');
           setUser({ id: 0, username });
+          send('GET_PROFILE');
           localStorage.removeItem('pending_login');
-          
-          if (!isAutoLogin) {
-            toast.success(t('auth.loginSuccess'));
-          }
+          if (!isAutoLogin) toast.success(t('auth.loginSuccess'));
           localStorage.removeItem('auto_login_after_register');
         }
         setError(null);
       } else if (payload.startsWith('Registration successful')) {
         setError(null);
         toast.success(t('auth.registerSuccess'));
-        
         localStorage.setItem('auto_login_after_register', 'true');
-        
         const pendingUsername = localStorage.getItem('pending_register_username');
         const pendingPassword = localStorage.getItem('pending_register_password');
         if (pendingUsername && pendingPassword) {
@@ -92,10 +101,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const handleProfile = (payload: string) => {
       console.log('🔍 PROFILE received:', payload);
-      if (payload.startsWith('Profile data')) {
-        setExpectProfileJson(true);
-      } else {
+      // Теперь сервер отправляет "PROFILE {json}", поэтому payload уже содержит JSON
+      if (payload.startsWith('{')) {
         applyProfileJson(payload);
+      } else {
+        // На случай, если JSON отдельной строкой (старый вариант) – но мы уже не используем
+        console.warn('PROFILE without JSON in payload, ignoring');
       }
     };
 
@@ -106,12 +117,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setError(payload);
     };
 
+    // Оставляем обработчик JSON на случай, если сервер пришлёт чистый JSON без статуса
     const handleJson = (_: string, multiline?: string) => {
       const jsonStr = multiline || '';
-      console.log('🔍 JSON received, expectProfile:', expectProfileJson, jsonStr.substring(0, 100));
-      if (expectProfileJson) {
+      if (jsonStr.includes('display_name') || jsonStr.includes('avatar_url')) {
         applyProfileJson(jsonStr);
-        setExpectProfileJson(false);
       }
     };
 
@@ -128,31 +138,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       off('JSON');
       off('BYE');
     };
-  }, [on, off, t, send, expectProfileJson]);
+  }, [on, off, t, send]);
+
+  const login = async (username: string, password: string, remember = true) => {
+    if (!isConnected) throw new Error('Not connected');
+    localStorage.setItem('pending_login', username);
+    if (remember) {
+      localStorage.setItem('saved_username', username);
+      localStorage.setItem('saved_password', password);
+    } else {
+      localStorage.removeItem('saved_username');
+      localStorage.removeItem('saved_password');
+    }
+    send(`LOGIN ${username} ${password}`);
+  };
 
   const register = async (username: string, password: string) => {
     if (!isConnected) throw new Error('Not connected');
-    
     let pubKey = publicKey;
     if (!hasKeys) {
       const keys = await generateKeys();
       pubKey = keys.publicKey;
     }
-    
     localStorage.setItem('pending_register_username', username);
     localStorage.setItem('pending_register_password', password);
     send(`REGISTER ${username} ${password} ${pubKey}`);
   };
 
-  const login = async (username: string, password: string) => {
-    if (!isConnected) throw new Error('Not connected');
-    localStorage.setItem('pending_login', username);
-    send(`LOGIN ${username} ${password}`);
-  };
-
   const logout = () => {
     send('LOGOUT');
     setUser(null);
+    localStorage.removeItem('saved_username');
+    localStorage.removeItem('saved_password');
   };
 
   const updateProfile = async (data: { displayName?: string; avatar?: string }) => {
@@ -172,10 +189,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const clearNewUserFlag = () => setIsNewUser(false);
 
   return (
-    <AuthContext.Provider value={{ 
-      user, login, register, logout, updateProfile, changePassword, 
-      error, clearError, isNewUser, clearNewUserFlag 
-    }}>
+    <AuthContext.Provider value={{ user, login, register, logout, updateProfile, changePassword, error, clearError, isNewUser, clearNewUserFlag }}>
       {children}
     </AuthContext.Provider>
   );

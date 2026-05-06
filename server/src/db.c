@@ -380,3 +380,52 @@ char* db_get_public_key(PGconn *conn, int user_id) {
 bool db_update_public_key(PGconn *conn, int user_id, const char *public_key) {
     return db_save_public_key(conn, user_id, public_key); // та же логика
 }
+
+char* db_get_chats(PGconn *conn, int user_id) {
+    char stmt[1024];
+    snprintf(stmt, sizeof(stmt),
+        "SELECT json_agg(row_to_json(t)) FROM ("
+        "SELECT pc.id, "
+        "CASE WHEN pc.user1_id = %d THEN u2.username ELSE u1.username END AS other_username, "
+        "COALESCE(u2.status, 'offline') AS status "
+        "FROM private_chats pc "
+        "JOIN users u1 ON pc.user1_id = u1.id "
+        "JOIN users u2 ON pc.user2_id = u2.id "
+        "WHERE pc.user1_id = %d OR pc.user2_id = %d"
+        ") t", user_id, user_id, user_id);
+    
+    logger_write("db_get_chats: %s", stmt);   // ← добавить логирование запроса
+
+    PGresult *res = PQexec(conn, stmt);
+    char *result = strdup("[]");
+    
+    if (PQresultStatus(res) == PGRES_TUPLES_OK) {
+        if (PQntuples(res) > 0 && !PQgetisnull(res, 0, 0)) {
+            char *json = PQgetvalue(res, 0, 0);
+            if (json && strlen(json) > 0) {
+                free(result);
+                result = strdup(json);
+            }
+        }
+        logger_write("db_get_chats result: %s", result);  // ← результат
+    } else {
+        logger_write("db_get_chats query failed: %s", PQerrorMessage(conn));
+    }
+    
+    PQclear(res);
+    return result;
+}
+
+int db_get_private_chat_id(PGconn *conn, int user1, int user2) {
+    char stmt[256];
+    int min = user1 < user2 ? user1 : user2;
+    int max = user1 > user2 ? user1 : user2;
+    snprintf(stmt, sizeof(stmt), "SELECT id FROM private_chats WHERE user1_id = %d AND user2_id = %d", min, max);
+    PGresult *res = PQexec(conn, stmt);
+    int chat_id = 0;
+    if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) {
+        chat_id = atoi(PQgetvalue(res, 0, 0));
+    }
+    PQclear(res);
+    return chat_id;
+}

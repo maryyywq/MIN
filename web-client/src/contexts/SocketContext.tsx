@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect } from 'react';
+import React, { createContext, useContext, useCallback } from 'react';
 import { useWebSocket } from '../hooks/useWebSocket';
 
 const WS_URL = 'ws://localhost:8081';
@@ -15,11 +15,19 @@ const SocketContext = createContext<SocketContextValue | null>(null);
 export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isConnected, send, addHandler, removeHandler } = useWebSocket(WS_URL);
 
+  const on = useCallback((status: string, handler: (payload: string, multiline?: string) => void) => {
+    addHandler(status, handler);
+  }, [addHandler]);
+
+  const off = useCallback((status: string) => {
+    removeHandler(status);
+  }, [removeHandler]);
+
   const value: SocketContextValue = {
     isConnected,
     send,
-    on: addHandler,
-    off: removeHandler,
+    on,
+    off,
   };
 
   return <SocketContext.Provider value={value}>{children}</SocketContext.Provider>;

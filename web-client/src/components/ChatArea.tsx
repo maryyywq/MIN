@@ -25,7 +25,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUser }) =>
       if (payload.startsWith('History follows:') && multiline) {
         try {
           const history: Message[] = JSON.parse(multiline);
-          // Расшифровываем сообщения
           const decryptedHistory = await Promise.all(
             history.map(async (msg) => {
               try {
@@ -52,7 +51,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUser }) =>
     try {
       const encrypted = await encryptForUser(text, recipient);
       send(`SEND ${recipient} ${encrypted}`);
-      
       const optimisticMsg: Message = {
         id: Date.now(),
         sender_id: 0,

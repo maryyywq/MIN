@@ -30,6 +30,7 @@ export default {
     newChat: "Новый чат",
     searchPlaceholder: "Поиск пользователей...",
     noUsersFound: "Пользователи не найдены",
+    alreadyExists: "Уже в контактах",
   },
   status: {
     online: "В сети",
@@ -59,6 +60,7 @@ export default {
     clickToChangeAvatar: "Нажмите на иконку камеры, чтобы изменить аватар",
     invalidImageType: "Пожалуйста, выберите изображение",
     imageTooLarge: "Изображение слишком большое. Максимальный размер 1 МБ",
+    avatarNotImplemented: "Загрузка аватара временно недоступна",
   },
   common: {
     loading: "Загрузка...",

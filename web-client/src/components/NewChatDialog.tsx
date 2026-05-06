@@ -13,15 +13,17 @@ interface User {
   username: string;
   display_name?: string;
   status: 'online' | 'offline' | 'away' | 'busy';
+  avatar_url?: string;
 }
 
 interface NewChatDialogProps {
   isOpen: boolean;
   onClose: () => void;
   onChatCreated: (username: string) => void;
+  existingChats: string[]; // список уже открытых чатов (username)
 }
 
-export const NewChatDialog: React.FC<NewChatDialogProps> = ({ isOpen, onClose, onChatCreated }) => {
+export const NewChatDialog: React.FC<NewChatDialogProps> = ({ isOpen, onClose, onChatCreated, existingChats }) => {
   const [query, setQuery] = useState('');
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
@@ -55,22 +57,16 @@ export const NewChatDialog: React.FC<NewChatDialogProps> = ({ isOpen, onClose, o
       }
     };
 
-    const handleJson = (_: string, multiline?: string) => {
+    on('SEARCH_RESULT', handleSearchResult);
+    on('JSON', (_, multiline) => {
       setLoading(false);
       if (multiline) {
         try {
           const results = JSON.parse(multiline);
           setUsers(results);
-        } catch (e) {
-          setUsers([]);
-        }
-      } else {
-        setUsers([]);
+        } catch { setUsers([]); }
       }
-    };
-
-    on('SEARCH_RESULT', handleSearchResult);
-    on('JSON', handleJson);
+    });
     return () => {
       off('SEARCH_RESULT');
       off('JSON');
@@ -121,22 +117,36 @@ export const NewChatDialog: React.FC<NewChatDialogProps> = ({ isOpen, onClose, o
               {!loading && query.length >= 2 && users.length === 0 && (
                 <p className="text-sm text-muted-foreground text-center py-2">{t('chat.noUsersFound')}</p>
               )}
-              {users.map((user) => (
-                <motion.div
-                  key={user.id}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  className="flex items-center justify-between p-2 hover:bg-accent rounded-md cursor-pointer"
-                  onClick={() => handleSelectUser(user.username)}
-                >
-                  <div className="flex items-center gap-2">
-                    <UserPlus className="h-4 w-4 text-muted-foreground" />
-                    <span>{user.display_name || user.username}</span>
-                  </div>
-                  <span className="text-xs text-muted-foreground">@{user.username}</span>
-                </motion.div>
-              ))}
+              {users.map((user) => {
+                const isExisting = existingChats.includes(user.username);
+                return (
+                  <motion.div
+                    key={user.id}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="flex items-center justify-between p-2 hover:bg-accent rounded-md cursor-pointer"
+                    onClick={() => handleSelectUser(user.username)}
+                  >
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center overflow-hidden">
+                        {user.avatar_url ? (
+                          <img src={user.avatar_url} alt="" className="w-full h-full object-cover" />
+                        ) : (
+                          <span className="text-sm font-medium text-primary">
+                            {user.username[0].toUpperCase()}
+                          </span>
+                        )}
+                      </div>
+                      <div>
+                        <span>{user.display_name || user.username}</span>
+                        <p className="text-xs text-muted-foreground">@{user.username}</p>
+                      </div>
+                    </div>
+                    {isExisting && <span className="text-xs text-muted-foreground">{t('chat.alreadyExists')}</span>}
+                  </motion.div>
+                );
+              })}
             </AnimatePresence>
           </div>
         </Card>

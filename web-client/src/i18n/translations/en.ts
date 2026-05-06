@@ -30,6 +30,7 @@ export default {
     newChat: "New Chat",
     searchPlaceholder: "Search users...",
     noUsersFound: "No users found",
+    alreadyExists: "Already in contacts",
   },
   status: {
     online: "Online",
@@ -59,6 +60,7 @@ export default {
     clickToChangeAvatar: "Click the camera icon to change avatar",
     invalidImageType: "Please select an image file",
     imageTooLarge: "Image is too large. Maximum size is 1 MB",
+    avatarNotImplemented: "Avatar upload is not yet implemented",
   },
   common: {
     loading: "Loading...",

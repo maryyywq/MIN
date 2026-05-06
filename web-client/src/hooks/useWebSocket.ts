@@ -25,13 +25,13 @@ export function useWebSocket(url: string) {
 
     ws.onmessage = (event) => {
       bufferRef.current += event.data;
+      // Ищем полные строки, разделённые \n
       const lines = bufferRef.current.split('\n');
       bufferRef.current = lines.pop() || '';
-
       for (const line of lines) {
-        if (line.trim().length === 0) continue;
+        if (!line.trim()) continue;
+        console.log('📨 Received:', line);
         const parsed = parseServerMessage(line);
-        console.log('📨 Received:', parsed.status, parsed.payload?.substring(0, 50), parsed.multiline?.substring(0, 50));
         const handler = handlersRef.current.get(parsed.status);
         if (handler) {
           handler(parsed.payload, parsed.multiline);

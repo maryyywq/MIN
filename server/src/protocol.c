@@ -17,20 +17,42 @@
 #include "db.h"
 #include "logger.h"
 #include "config.h"
+#include "ws_server.h"
 
-#define BUFFER_SIZE (256 * 1024)   // 256 КБ для команд
+#define BUFFER_SIZE (256 * 1024)   // 256 КБ для команд (JSON профиля может быть больше, но мы используем динамику)
 
 extern server_config_t config;
 
-// Универсальная отправка сырых данных
+// Фрагментированная отправка для WebSocket
+static void send_ws_fragmented(struct lws *wsi, const char *data, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        size_t chunk = len - sent;
+        if (chunk > 8192) chunk = 8192;
+        int flags = LWS_WRITE_TEXT;
+        if (sent > 0) flags |= LWS_WRITE_CONTINUATION;
+        if (sent + chunk >= len) flags &= ~LWS_WRITE_NO_FIN; // финальный фрейм
+
+        unsigned char *buf = malloc(LWS_PRE + chunk);
+        if (!buf) {
+            logger_write("malloc failed in send_ws_fragmented");
+            return;
+        }
+        memcpy(buf + LWS_PRE, data + sent, chunk);
+        int written = lws_write(wsi, buf + LWS_PRE, chunk, flags);
+        free(buf);
+        if (written < 0) {
+            logger_write("lws_write failed (error %d)", written);
+            break;
+        }
+        sent += written;
+    }
+}
+
 static void send_raw(client_state_t *state, const char *data, size_t len) {
     if (state->fd != -1) {
-        ssize_t sent = send(state->fd, data, len, 0);
-        if (sent < 0) {
-            logger_write("send() failed: %s", strerror(errno));
-        }
+        send(state->fd, data, len, 0);
     } else if (state->wsi) {
-        // Выделяем буфер с учётом LWS_PRE
         unsigned char *buf = malloc(LWS_PRE + len);
         if (!buf) {
             logger_write("malloc failed in send_raw");
@@ -49,7 +71,7 @@ void send_response(client_state_t *state, const char *status, const char *messag
     char buffer[BUFFER_SIZE];
     int len = snprintf(buffer, sizeof(buffer), "%s %s\n", status, message);
     if (len < 0 || len >= (int)sizeof(buffer)) {
-        logger_write("send_response: snprintf truncated or failed");
+        logger_write("send_response: snprintf overflow");
         return;
     }
     send_raw(state, buffer, len);
@@ -70,11 +92,11 @@ void process_command(client_state_t *state, char *cmd) {
 
     for (char *p = token; *p; p++) *p = toupper(*p);
 
-    // ---------- REGISTER (теперь с публичным ключом) ----------
+    // ---------- REGISTER ----------
     if (strcmp(token, "REGISTER") == 0) {
         char *login = strtok_r(NULL, " \t", &saveptr);
         char *pass = strtok_r(NULL, " \t", &saveptr);
-        char *pubkey = strtok_r(NULL, "", &saveptr); // всё остальное – публичный ключ
+        char *pubkey = strtok_r(NULL, "", &saveptr);
         if (!login || !pass) {
             send_response(state, "ERROR", "Usage: REGISTER <login> <password> [public_key]");
             return;
@@ -102,6 +124,9 @@ void process_command(client_state_t *state, char *cmd) {
         if (uid > 0) {
             state->user_id = uid;
             strncpy(state->login, login, sizeof(state->login)-1);
+            if (state->wsi != NULL) {
+                add_active_user(uid, state->wsi);
+            }
             send_response(state, "OK", "Login successful");
             db_log_event(state->db_conn, "user_login", uid, NULL, NULL);
             char query[128];
@@ -127,7 +152,65 @@ void process_command(client_state_t *state, char *cmd) {
         state->login[0] = '\0';
         send_response(state, "OK", "Logged out");
     }
-    // ---------- SEND (сообщение уже зашифровано клиентом) ----------
+    // ---------- GET_CHATS ----------
+    else if (strcmp(token, "GET_CHATS") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *json = db_get_chats(state->db_conn, state->user_id);
+        if (json) {
+            char *response = malloc(strlen(json) + 10);
+            sprintf(response, "CHATS %s", json);
+            send_raw(state, response, strlen(response));
+            send_raw(state, "\n", 1);
+            free(response);
+            free(json);
+        } else {
+            send_response(state, "ERROR", "Failed to get chats");
+        }
+    }
+    // ---------- CREATE_CHAT ----------
+    else if (strcmp(token, "CREATE_CHAT") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *username = strtok_r(NULL, " ", &saveptr);
+        if (!username) {
+            send_response(state, "ERROR", "Usage: CREATE_CHAT <username>");
+            return;
+        }
+        int other_id = db_get_user_id(state->db_conn, username);
+        if (other_id == 0) {
+            send_response(state, "ERROR", "User not found");
+            return;
+        }
+        int chat_id = db_get_private_chat_id(state->db_conn, state->user_id, other_id);
+        if (chat_id == 0) {
+            char stmt[256];
+            snprintf(stmt, sizeof(stmt), "SELECT get_or_create_private_chat(%d, %d)", state->user_id, other_id);
+            PGresult *res = PQexec(state->db_conn, stmt);
+            if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) {
+                chat_id = atoi(PQgetvalue(res, 0, 0));
+            }
+            PQclear(res);
+        }
+        char response[64];
+        snprintf(response, sizeof(response), "%d", chat_id);
+        send_response(state, "CHAT_ID", response);
+
+        struct lws *other_wsi = get_wsi_by_user_id(other_id);
+        if (other_wsi) {
+            client_state_t *other_state = (client_state_t *)lws_wsi_user(other_wsi);
+            if (other_state) {
+                char notif[256];
+                snprintf(notif, sizeof(notif), "%s", state->login);
+                send_response(other_state, "NEW_CHAT", notif);
+            }
+        }
+    }
+    // ---------- SEND ----------
     else if (strcmp(token, "SEND") == 0) {
         if (state->user_id == 0) {
             send_response(state, "ERROR", "Not logged in");
@@ -210,7 +293,7 @@ void process_command(client_state_t *state, char *cmd) {
         }
         PQclear(res);
     }
-    // ---------- GET_PUBLIC_KEY (для E2EE) ----------
+    // ---------- GET_PUBLIC_KEY ----------
     else if (strcmp(token, "GET_PUBLIC_KEY") == 0) {
         if (state->user_id == 0) {
             send_response(state, "ERROR", "Not logged in");
@@ -279,8 +362,11 @@ void process_command(client_state_t *state, char *cmd) {
         }
         char *profile = db_get_profile(state->db_conn, state->user_id);
         if (profile) {
-            send_response(state, "PROFILE", "Profile data");
-            send_multiline(state, profile);
+            char *response = malloc(strlen(profile) + 20);
+            sprintf(response, "PROFILE %s", profile);
+            send_raw(state, response, strlen(response));
+            send_raw(state, "\n", 1);
+            free(response);
             free(profile);
         } else {
             send_response(state, "ERROR", "Could not fetch profile");

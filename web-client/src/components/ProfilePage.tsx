@@ -10,13 +10,12 @@ import { z } from 'zod';
 import toast from 'react-hot-toast';
 import { motion } from 'framer-motion';
 import { ArrowLeft, Camera, KeyRound } from 'lucide-react';
-import { useSocket } from '@/contexts/SocketContext';
 
 interface ProfilePageProps {
   onBack: () => void;
 }
 
-const MAX_AVATAR_SIZE = 1024 * 1024; // 1 MB
+const MAX_AVATAR_SIZE = 1024 * 1024;
 
 const profileSchema = z.object({
   displayName: z.string().min(1, 'Display name is required').max(50),
@@ -38,7 +37,6 @@ type PasswordFormData = z.infer<typeof passwordSchema>;
 export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
   const { user, updateProfile, changePassword } = useAuth();
   const { t } = useLanguage();
-  const { send } = useSocket();
   const [isChangingPassword, setIsChangingPassword] = useState(false);
   const [avatarPreview, setAvatarPreview] = useState<string | undefined>(user?.avatar);
   const [isUploading, setIsUploading] = useState(false);
@@ -52,10 +50,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
     },
   });
 
-  useEffect(() => {
-    send('GET_PROFILE');
-  }, [send]);
-
+  // При изменении user обновляем форму
   useEffect(() => {
     if (user) {
       profileForm.reset({

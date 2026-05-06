@@ -10,7 +10,7 @@ typedef struct client_state {
     int user_id;
     char login[64];
     PGconn *db_conn;
-    char *ws_buffer;
+    char *ws_buffer;          // динамический буфер для WebSocket
     size_t ws_buffer_len;
     size_t ws_buffer_capacity;
 } client_state_t;
