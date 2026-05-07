@@ -309,3 +309,10 @@ CREATE TABLE user_keys (
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS group_keys (
+    group_id    INTEGER NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    encrypted_key TEXT NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);

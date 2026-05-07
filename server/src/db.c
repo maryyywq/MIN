@@ -392,21 +392,20 @@ bool db_update_public_key(PGconn *conn, int user_id, const char *public_key) {
 }
 
 char* db_get_chats(PGconn *conn, int user_id) {
-    char stmt[1536];
+    char stmt[4096];
     snprintf(stmt, sizeof(stmt),
         "SELECT json_agg(row_to_json(t)) FROM ("
+        // Личные чаты
         "SELECT pc.id, "
         "CASE WHEN pc.user1_id = %d THEN u2.username ELSE u1.username END AS other_username, "
         "CASE WHEN pc.user1_id = %d THEN u2.display_name ELSE u1.display_name END AS other_display_name, "
         "CASE WHEN pc.user1_id = %d THEN u2.avatar_url ELSE u1.avatar_url END AS other_avatar_url, "
         "CASE WHEN pc.user1_id = %d THEN u2.status ELSE u1.status END AS other_status, "
         "CASE WHEN pc.user1_id = %d THEN u2.last_seen ELSE u1.last_seen END AS other_last_seen, "
-        "msg.id AS last_msg_id, "
-        "msg.sender_id AS last_sender_id, "
+        "msg.id AS last_msg_id, msg.sender_id AS last_sender_id, "
         "CASE WHEN msg.deleted THEN '[Сообщение удалено]' ELSE msg.content END AS last_content, "
-        "msg.sent_at AS last_sent_at, "
-        "msg.edited_at AS last_edited_at, "
-        "msg.deleted AS last_deleted "
+        "msg.sent_at AS last_sent_at, msg.edited_at AS last_edited_at, msg.deleted AS last_deleted, "
+        "'private' AS chat_type "
         "FROM private_chats pc "
         "JOIN users u1 ON pc.user1_id = u1.id "
         "JOIN users u2 ON pc.user2_id = u2.id "
@@ -416,13 +415,28 @@ char* db_get_chats(PGconn *conn, int user_id) {
         "  WHERE chat_type = 'private' AND chat_id = pc.id "
         "  ORDER BY sent_at DESC LIMIT 1"
         ") msg ON true "
-        "WHERE pc.user1_id = %d OR pc.user2_id = %d"
+        "WHERE pc.user1_id = %d OR pc.user2_id = %d "
+        "UNION ALL "
+        // Групповые чаты
+        "SELECT gc.id, NULL AS other_username, gc.name AS other_display_name, gc.avatar_url AS other_avatar_url, "
+        "'online' AS other_status, NULL AS other_last_seen, "
+        "gmsg.id AS last_msg_id, gmsg.sender_id AS last_sender_id, "
+        "CASE WHEN gmsg.deleted THEN '[Сообщение удалено]' ELSE gmsg.content END AS last_content, "
+        "gmsg.sent_at AS last_sent_at, gmsg.edited_at AS last_edited_at, gmsg.deleted AS last_deleted, "
+        "'group' AS chat_type "
+        "FROM group_chats gc "
+        "JOIN group_members gm ON gc.id = gm.group_id AND gm.user_id = %d "
+        "LEFT JOIN LATERAL ("
+        "  SELECT id, sender_id, content, sent_at, edited_at, deleted "
+        "  FROM messages "
+        "  WHERE chat_type = 'group' AND chat_id = gc.id "
+        "  ORDER BY sent_at DESC LIMIT 1"
+        ") gmsg ON true "
         ") t",
-        user_id, user_id, user_id, user_id, user_id, user_id, user_id);
+        user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id);   // 8 аргументов
     
     PGresult *res = PQexec(conn, stmt);
     char *result = strdup("[]");
-    
     if (PQresultStatus(res) == PGRES_TUPLES_OK) {
         if (PQntuples(res) > 0 && !PQgetisnull(res, 0, 0)) {
             char *json = PQgetvalue(res, 0, 0);
@@ -434,7 +448,6 @@ char* db_get_chats(PGconn *conn, int user_id) {
     } else {
         logger_write("db_get_chats query failed: %s", PQerrorMessage(conn));
     }
-    
     PQclear(res);
     return result;
 }
@@ -521,4 +534,222 @@ bool db_delete_message_any(PGconn *conn, int message_id) {
     if (!ok) log_db_error(conn, "db_delete_message_any");
     PQclear(res);
     return ok;
+}
+
+int db_create_group(PGconn *conn, const char *group_name, int owner_id) {
+    const char *params[2];
+    char owner_str[16];
+    snprintf(owner_str, sizeof(owner_str), "%d", owner_id);
+    params[0] = group_name;
+    params[1] = owner_str;
+    PGresult *res = PQexecParams(conn,
+        "INSERT INTO group_chats (name, owner_id) VALUES ($1, $2) RETURNING id",
+        2, NULL, params, NULL, NULL, 0);
+    if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) {
+        int gid = atoi(PQgetvalue(res, 0, 0));
+        PQclear(res);
+        return gid;
+    }
+    PQclear(res);
+    return 0;
+}
+
+bool db_add_group_member(PGconn *conn, int group_id, int user_id) {
+    char stmt[128];
+    snprintf(stmt, sizeof(stmt), "INSERT INTO group_members (group_id, user_id) VALUES (%d, %d) ON CONFLICT DO NOTHING", group_id, user_id);
+    PGresult *res = PQexec(conn, stmt);
+    bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    PQclear(res);
+    return ok;
+}
+
+bool db_add_group_member_with_key(PGconn *conn, int group_id, int user_id, const char *encrypted_key) {
+    if (!db_add_group_member(conn, group_id, user_id)) return false;
+    const char *params[3];
+    char gid_str[16], uid_str[16];
+    snprintf(gid_str, sizeof(gid_str), "%d", group_id);
+    snprintf(uid_str, sizeof(uid_str), "%d", user_id);
+    params[0] = gid_str;
+    params[1] = uid_str;
+    params[2] = encrypted_key;
+    PGresult *res = PQexecParams(conn,
+        "INSERT INTO group_keys (group_id, user_id, encrypted_key) VALUES ($1, $2, $3) "
+        "ON CONFLICT (group_id, user_id) DO UPDATE SET encrypted_key = $3",
+        3, NULL, params, NULL, NULL, 0);
+    bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    PQclear(res);
+    return ok;
+}
+
+bool db_remove_group_member(PGconn *conn, int group_id, int user_id) {
+    char stmt[128];
+    snprintf(stmt, sizeof(stmt), "DELETE FROM group_members WHERE group_id = %d AND user_id = %d", group_id, user_id);
+    PGresult *res = PQexec(conn, stmt);
+    bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    PQclear(res);
+    return ok;
+}
+
+char* db_get_group_members(PGconn *conn, int group_id) {
+    char stmt[256];
+    snprintf(stmt, sizeof(stmt), "SELECT json_agg(user_id) FROM group_members WHERE group_id = %d", group_id);
+    PGresult *res = PQexec(conn, stmt);
+    char *result = strdup("[]");
+    if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0 && !PQgetisnull(res, 0, 0)) {
+        char *val = PQgetvalue(res, 0, 0);
+        if (val && strlen(val) > 0) {
+            free(result);
+            result = strdup(val);
+        }
+    }
+    PQclear(res);
+    return result;
+}
+
+char* db_get_group_chats(PGconn *conn, int user_id) {
+    char stmt[1536];
+    snprintf(stmt, sizeof(stmt),
+        "SELECT json_agg(row_to_json(t)) FROM ("
+        "SELECT gc.id, gc.name AS other_display_name, gc.owner_id, gc.avatar_url, gc.created_at, "
+        "msg.id AS last_msg_id, msg.sender_id AS last_sender_id, "
+        "CASE WHEN msg.deleted THEN '[Message deleted]' ELSE msg.content END AS last_content, "
+        "msg.sent_at AS last_sent_at, msg.edited_at AS last_edited_at, msg.deleted AS last_deleted "
+        "FROM group_chats gc "
+        "JOIN group_members gm ON gc.id = gm.group_id AND gm.user_id = %d "
+        "LEFT JOIN LATERAL ("
+        "  SELECT id, sender_id, content, sent_at, edited_at, deleted "
+        "  FROM messages "
+        "  WHERE chat_type = 'group' AND chat_id = gc.id "
+        "  ORDER BY sent_at DESC LIMIT 1"
+        ") msg ON true "
+        "ORDER BY gc.id"
+        ") t", user_id);
+    PGresult *res = PQexec(conn, stmt);
+    char *result = strdup("[]");
+    if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0 && !PQgetisnull(res, 0, 0)) {
+        char *json = PQgetvalue(res, 0, 0);
+        if (json && strlen(json) > 0) {
+            free(result);
+            result = strdup(json);
+        }
+    }
+    PQclear(res);
+    return result;
+}
+
+char* db_get_group_history(PGconn *conn, int group_id, int limit) {
+    const char *params[2];
+    char gid_str[16];
+    char lim_str[16];
+    snprintf(gid_str, sizeof(gid_str), "%d", group_id);
+    snprintf(lim_str, sizeof(lim_str), "%d", limit);
+    params[0] = gid_str;
+    params[1] = lim_str;
+
+    // Запрос с JOIN для получения данных об авторе (логин, имя, аватар)
+    PGresult *res = PQexecParams(conn,
+        "SELECT m.id, m.sender_id, m.content, m.sent_at, m.edited_at, m.deleted, "
+        "       u.username, u.display_name, u.avatar_url "
+        "FROM messages m "
+        "JOIN users u ON m.sender_id = u.id "
+        "WHERE m.chat_type = 'group' AND m.chat_id = $1 "
+        "ORDER BY m.sent_at DESC LIMIT $2",
+        2, NULL, params, NULL, NULL, 0);
+
+    if (PQresultStatus(res) != PGRES_TUPLES_OK) {
+        logger_write("db_get_group_history error: %s", PQerrorMessage(conn));
+        PQclear(res);
+        return NULL;
+    }
+
+    int rows = PQntuples(res);
+    // Выделяем буфер с запасом (примерно 1КБ на сообщение)
+    size_t buffer_size = rows * 1024 + 256;
+    if (buffer_size < 1024) buffer_size = 1024;
+    
+    char *json = malloc(buffer_size);
+    if (!json) {
+        PQclear(res);
+        return NULL;
+    }
+
+    strcpy(json, "[");
+    for (int i = 0; i < rows; i++) {
+        char item[1024];
+        
+        // Получаем значения, обрабатывая возможные NULL
+        const char *id = PQgetvalue(res, i, 0);
+        const char *sid = PQgetvalue(res, i, 1);
+        const char *content = PQgetvalue(res, i, 2);
+        const char *sent_at = PQgetvalue(res, i, 3);
+        const char *edited_at = PQgetisnull(res, i, 4) ? "null" : PQgetvalue(res, i, 4);
+        const char *deleted = strcmp(PQgetvalue(res, i, 5), "t") == 0 ? "true" : "false";
+        const char *username = PQgetvalue(res, i, 6);
+        const char *display_name = PQgetisnull(res, i, 7) ? "" : PQgetvalue(res, i, 7);
+        const char *avatar_url = PQgetisnull(res, i, 8) ? "" : PQgetvalue(res, i, 8);
+
+        // Формируем объект сообщения
+        // ВНИМАНИЕ: Для продакшена лучше использовать библиотеку типа cJSON, 
+        // но здесь используем snprintf для соответствия твоему стилю.
+        snprintf(item, sizeof(item),
+            "{\"id\":%s,\"sender_id\":%s,\"content\":\"%s\",\"sent_at\":\"%s\","
+            "\"edited_at\":%s%s%s,\"deleted\":%s,"
+            "\"sender_login\":\"%s\",\"sender_name\":\"%s\",\"sender_avatar\":\"%s\"}",
+            id, sid, content, sent_at,
+            (strcmp(edited_at, "null") == 0 ? "" : "\""), 
+            edited_at,
+            (strcmp(edited_at, "null") == 0 ? "" : "\""),
+            deleted,
+            username, display_name, avatar_url);
+
+        strcat(json, item);
+        if (i < rows - 1) strcat(json, ",");
+    }
+    strcat(json, "]");
+
+    PQclear(res);
+    return json;
+}
+
+int db_save_group_message(PGconn *conn, int group_id, int sender_id, const char *content) {
+    const char *params[3];
+    char gid_str[16], sid_str[16];
+    snprintf(gid_str, sizeof(gid_str), "%d", group_id);
+    snprintf(sid_str, sizeof(sid_str), "%d", sender_id);
+    
+    params[0] = gid_str;
+    params[1] = sid_str;
+    params[2] = content;
+
+    // Используем PQexecParams вместо snprintf, чтобы избежать обрезки строки и SQL-инъекций
+    PGresult *res = PQexecParams(conn,
+        "INSERT INTO messages (chat_type, chat_id, sender_id, content) "
+        "VALUES ('group', $1, $2, $3) RETURNING id",
+        3, NULL, params, NULL, NULL, 0);
+
+    int msg_id = 0;
+    if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0)
+        msg_id = atoi(PQgetvalue(res, 0, 0));
+    else 
+        logger_write("Failed to save group message: %s", PQerrorMessage(conn));
+
+    PQclear(res);
+    return msg_id;
+}
+
+char* db_get_group_keys(PGconn *conn, int group_id) {
+    char stmt[256];
+    snprintf(stmt, sizeof(stmt),
+             "SELECT json_object_agg(user_id, encrypted_key) FROM group_keys WHERE group_id = %d", group_id);
+    PGresult *res = PQexec(conn, stmt);
+    char *result = strdup("{}");
+    if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0 && !PQgetisnull(res, 0, 0)) {
+        char *val = PQgetvalue(res, 0, 0);
+        if (val && strlen(val) > 0) {
+            free(result);
+            result = strdup(val);
+        }
+    }
+    PQclear(res);
+    return result;
 }

@@ -38,4 +38,15 @@ int db_create_private_chat_if_not_exists(PGconn *conn, int user1_id, int user2_i
 
 bool db_delete_message_any(PGconn *conn, int message_id);
 
+// Групповые чаты
+int  db_create_group(PGconn *conn, const char *group_name, int owner_id);
+bool db_add_group_member(PGconn *conn, int group_id, int user_id);
+bool db_add_group_member_with_key(PGconn *conn, int group_id, int user_id, const char *encrypted_key);
+bool db_remove_group_member(PGconn *conn, int group_id, int user_id);
+char* db_get_group_members(PGconn *conn, int group_id);       // JSON-массив ID
+char* db_get_group_chats(PGconn *conn, int user_id);          // группы пользователя (отдельно)
+char* db_get_group_history(PGconn *conn, int group_id, int limit);
+int   db_save_group_message(PGconn *conn, int group_id, int sender_id, const char *content);
+char* db_get_group_keys(PGconn *conn, int group_id);          // JSON {user_id: encrypted_key}
+
 #endif

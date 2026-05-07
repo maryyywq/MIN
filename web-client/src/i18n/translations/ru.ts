@@ -41,6 +41,12 @@ export default {
     yesterday: "Вчера",
     edit: "Редактировать",
     delete: "Удалить",
+    createGroup: "Создать группу",
+    groupName: "Название группы",
+    groupChat: "Групповой чат",
+    encryptedMessage: "Зашифрованное сообщение",
+    decryptionError: "Ошибка расшифровки",
+    you: "Вы",
   },
   status: {
     online: "В сети",

@@ -41,6 +41,12 @@ export default {
     yesterday: "Yesterday",
     edit: "Edit",
     delete: "Delete",
+    createGroup: "Create Group",
+    groupName: "Group Name",
+    groupChat: "Group Chat",
+    encryptedMessage: "Encrypted message",
+    decryptionError: "Decryption error",
+    you: "You",
   },
   status: {
     online: "Online",

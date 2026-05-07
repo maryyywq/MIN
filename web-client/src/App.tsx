@@ -3,24 +3,21 @@ import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { SocketProvider, useSocket } from '@/contexts/SocketContext';
 import { LanguageProvider, useLanguage } from '@/i18n/LanguageContext';
 import { E2EEProvider, useE2EE } from '@/contexts/E2EEContext';
+import { GroupE2EEProvider, useGroupE2EE } from '@/contexts/GroupE2EEContext';
 import { LoginForm } from '@/components/LoginForm';
 import { RegisterForm } from '@/components/RegisterForm';
 import { ChatList } from '@/components/ChatList';
 import { ChatArea } from '@/components/ChatArea';
 import { AuthLayout } from '@/components/AuthLayout';
 import { NewChatDialog } from '@/components/NewChatDialog';
+import { CreateGroupDialog } from '@/components/CreateGroupDialog';
 import { ProfilePage } from '@/components/ProfilePage';
 import { ConnectionError } from '@/components/ConnectionError';
 import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/toast';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Globe, UserPlus, User, LogOut } from 'lucide-react';
+import { Globe, UserPlus, User, LogOut, Users } from 'lucide-react';
 import { e2ee } from '@/services/e2ee';
 
 const LanguageSwitcher: React.FC = () => {
@@ -32,18 +29,11 @@ const LanguageSwitcher: React.FC = () => {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon">
-          <Globe className="h-5 w-5" />
-          <span className="sr-only">Switch language</span>
-        </Button>
+        <Button variant="ghost" size="icon"><Globe className="h-5 w-5" /></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {languages.map((lang) => (
-          <DropdownMenuItem
-            key={lang.code}
-            onClick={() => setLanguage(lang.code as 'en' | 'ru')}
-            className={language === lang.code ? 'bg-accent' : ''}
-          >
+        {languages.map(lang => (
+          <DropdownMenuItem key={lang.code} onClick={() => setLanguage(lang.code as 'en' | 'ru')} className={language === lang.code ? 'bg-accent' : ''}>
             {lang.label}
           </DropdownMenuItem>
         ))}
@@ -55,260 +45,159 @@ const LanguageSwitcher: React.FC = () => {
 const AppContent: React.FC = () => {
   const { user, logout, isNewUser, clearNewUserFlag } = useAuth();
   const { isConnected, send, on, off } = useSocket();
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const { getGroupKey, decryptGroupMessage } = useGroupE2EE();
   const { getPublicKeyForUser } = useE2EE();
+
   const [selectedChat, setSelectedChat] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [contacts, setContacts] = useState<{
-    id: number;
-    name: string;
-    username: string;
-    avatar?: string;
-    status: 'online' | 'offline' | 'away' | 'busy';
-    lastSeen?: string;
-    lastMessage?: {
-      content: string;
-      sentAt: string;
-      deleted?: boolean;
-    };
-    last_sender_id?: number;
-    last_msg_id?: number;
-  }[]>([]);
+  const [contacts, setContacts] = useState<any[]>([]);
   const [isNewChatOpen, setIsNewChatOpen] = useState(false);
+  const [isCreateGroupOpen, setIsCreateGroupOpen] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [chatsRequested, setChatsRequested] = useState(false);
 
+  // ФИКС: Мгновенное обновление перевода в списке чатов при смене языка
   useEffect(() => {
-    if (!user) setChatsRequested(false);
-  }, [user]);
+    if (isConnected && user) send('GET_CHATS');
+  }, [language, isConnected, user, send]);
 
-  // Оптимистичное обновление последнего сообщения в контактах
-  const updateContactLastMessage = (
-    username: string,
-    newLastMessage?: { content: string; sentAt: string; deleted?: boolean }
-  ) => {
-    setContacts(prev =>
-      prev.map(c =>
-        c.username === username ? { ...c, lastMessage: newLastMessage } : c
-      )
-    );
+  const updateContactLastMessage = (username: string, newLastMessage?: { content: string; sentAt: string; deleted?: boolean }) => {
+    setContacts(prev => prev.map(c => c.username === username ? { ...c, lastMessage: newLastMessage } : c));
+  };
+
+  const handleChats = async (payload: string, multiline?: string) => {
+    const jsonStr = (payload && payload.startsWith('[')) ? payload : (multiline || '');
+    if (!jsonStr) return;
+    try {
+      const rawChats = JSON.parse(jsonStr);
+      const processed = await Promise.all(rawChats.map(async (c: any) => {
+        let lastContent = c.last_content || '';
+        const isMine = c.last_sender_id === user?.id;
+        let isSystem = false;
+
+        if (lastContent && !c.last_deleted) {
+          if (c.chat_type === 'group') {
+            try {
+              const key = await getGroupKey(c.id);
+              if (key) lastContent = await decryptGroupMessage(c.id, lastContent);
+              else { lastContent = t('chat.encryptedMessage'); isSystem = true; }
+            } catch (e) { lastContent = t('chat.decryptionError'); isSystem = true; }
+          } else {
+            if (isMine) {
+              const cached = localStorage.getItem('plaintext_' + c.last_msg_id);
+              lastContent = cached || t('chat.encryptedMessage');
+              if (!cached) isSystem = true;
+            } else {
+              try {
+                const otherKey = await getPublicKeyForUser(c.other_username);
+                if (otherKey) lastContent = e2ee.decryptMessage(lastContent, otherKey);
+                else { lastContent = t('chat.encryptedMessage'); isSystem = true; }
+              } catch (e) { lastContent = t('chat.decryptionError'); isSystem = true; }
+            }
+          }
+        } else if (c.last_deleted) {
+          lastContent = t('chat.deletedMessage');
+          isSystem = true;
+        }
+
+        if (isMine && !c.last_deleted && !isSystem) {
+          lastContent = `${t('chat.you')}: ${lastContent}`;
+        }
+
+        return {
+          id: c.id,
+          name: c.chat_type === 'group' ? (c.other_display_name || c.name || 'Group') : (c.other_display_name || c.other_username || 'Chat'),
+          username: c.chat_type === 'group' ? `g:${c.id}:${c.other_display_name || c.name || 'Group'}` : c.other_username,
+          avatar: c.other_avatar_url,
+          status: c.other_status || 'offline',
+          lastMessage: { content: lastContent, sentAt: c.last_sent_at },
+          chatType: c.chat_type
+        };
+      }));
+      setContacts(processed);
+    } catch (e) {}
   };
 
   useEffect(() => {
-    const handleChats = async (payload: string, multiline?: string) => {
-      const jsonStr = (payload && (payload.startsWith('[') || payload.startsWith('{'))) ? payload : (multiline || '');
-      if (!jsonStr) {
-        setContacts([]);
-        return;
-      }
-
-      try {
-        const chats = JSON.parse(jsonStr);
-        const baseContacts = chats.map((c: any) => ({
-          id: c.id,
-          name: c.other_display_name || c.other_username,
-          username: c.other_username,
-          avatar: c.other_avatar_url,
-          status: c.other_status || 'offline',
-          lastSeen: c.other_last_seen,
-          lastMessage: c.last_content ? {
-            content: c.last_content,
-            sentAt: c.last_sent_at,
-            deleted: c.last_deleted,
-          } : undefined,
-          last_sender_id: c.last_sender_id,
-          last_msg_id: c.last_msg_id,
-        }));
-
-        const decryptedContacts = await Promise.all(
-          baseContacts.map(async (contact) => {
-            if (!contact.lastMessage) return contact;
-            if (contact.lastMessage.deleted) return contact;
-
-            try {
-              const isMine = contact.last_sender_id === user?.id;
-              if (isMine) {
-                const cached = localStorage.getItem(`plaintext_${contact.last_msg_id}`);
-                if (cached) contact.lastMessage.content = cached;
-                return contact;
-              } else {
-                const key = await getPublicKeyForUser(contact.username);
-                if (key) {
-                  const plain = e2ee.decryptMessage(contact.lastMessage.content, key);
-                  contact.lastMessage.content = plain;
-                }
-                return contact;
-              }
-            } catch (e) {
-              console.warn('Decrypt last message failed', e);
-              return contact;
-            }
-          })
-        );
-
-        setContacts(decryptedContacts);
-        console.log('📋 Loaded chats:', decryptedContacts);
-      } catch (e) {
-        console.error('Failed to parse chats', e);
-        setContacts([]);
-      }
-    };
     on('CHATS', handleChats);
     return () => off('CHATS');
-  }, [on, off, user?.id, getPublicKeyForUser]);
-
-  useEffect(() => {
-    const handleNewChat = (payload: string) => {
-      console.log('📨 NEW_CHAT received for:', payload.trim());
-      send('GET_CHATS');
-    };
-    on('NEW_CHAT', handleNewChat);
-    return () => off('NEW_CHAT');
-  }, [on, off, send]);
+  }, [on, off, user, t, language]);
 
   useEffect(() => {
     if (user && isConnected && !chatsRequested) {
-      console.log('📤 Sending GET_CHATS');
       send('GET_CHATS');
       setChatsRequested(true);
     }
   }, [user, isConnected, chatsRequested, send]);
 
-  const handleCreateChat = useCallback((username: string) => {
-    const existing = contacts.find(c => c.username === username);
-    if (existing) {
-      setSelectedChat(username);
-    } else {
-      send(`CREATE_CHAT ${username}`);
-      setContacts(prev => [...prev, {
-        id: Date.now(),
-        name: username,
-        username: username,
-        status: 'offline',
-      }]);
-      setSelectedChat(username);
-    }
-    setIsNewChatOpen(false);
-  }, [contacts, send]);
+  useEffect(() => {
+    const handleEvents = () => send('GET_CHATS');
+    on('NEW_CHAT', handleEvents);
+    on('GROUP_INVITE', handleEvents);
+    on('MESSAGE_UPDATED', handleEvents);
+    return () => { off('NEW_CHAT'); off('GROUP_INVITE'); off('MESSAGE_UPDATED'); };
+  }, [on, off, send]);
 
-  const handleSelectChat = (username: string) => {
-    setSelectedChat(username);
+  const handleSelectChat = (id: number) => {
+    const contact = contacts.find(c => c.id === id);
+    if (contact) setSelectedChat(contact.username);
   };
 
-  useEffect(() => {
-    if (!user) {
-      document.title = `${t('appName')} - ${authMode === 'login' ? t('auth.login') : t('auth.register')}`;
-    } else {
-      document.title = `${t('appName')} - ${user.displayName || user.username}`;
-    }
-  }, [user, authMode, t]);
-
-  useEffect(() => {
-    if (user && isNewUser) {
-      setShowProfile(true);
-    }
-  }, [user, isNewUser]);
-
-  const handleProfileBack = () => {
-    setShowProfile(false);
-    clearNewUserFlag();
-  };
-
-  if (!isConnected) {
-    return <ConnectionError />;
-  }
+  if (!isConnected) return <ConnectionError />;
 
   if (!user) {
     return (
-      <>
+      <AuthLayout title={authMode === 'login' ? t('auth.login') : t('auth.register')}>
         <LanguageSwitcher />
-        <AuthLayout title={authMode === 'login' ? t('auth.login') : t('auth.register')}>
-          <AnimatePresence mode="wait">
-            {authMode === 'login' ? (
-              <motion.div key="login" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} transition={{ duration: 0.2 }}>
-                <LoginForm />
-                <p className="text-center mt-6 text-sm text-muted-foreground">
-                  {t('auth.noAccount')}{' '}
-                  <button onClick={() => setAuthMode('register')} className="text-primary hover:underline font-medium">
-                    {t('auth.registerButton')}
-                  </button>
-                </p>
-              </motion.div>
-            ) : (
-              <motion.div key="register" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ duration: 0.2 }}>
-                <RegisterForm />
-                <p className="text-center mt-6 text-sm text-muted-foreground">
-                  {t('auth.hasAccount')}{' '}
-                  <button onClick={() => setAuthMode('login')} className="text-primary hover:underline font-medium">
-                    {t('auth.loginButton')}
-                  </button>
-                </p>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </AuthLayout>
-      </>
+        <AnimatePresence mode="wait">
+          {authMode === 'login' ? (
+            <motion.div key="login" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }}>
+              <LoginForm />
+              <button onClick={() => setAuthMode('register')} className="w-full text-center mt-4 text-sm text-primary hover:underline">{t('auth.noAccount')}</button>
+            </motion.div>
+          ) : (
+            <motion.div key="register" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }}>
+              <RegisterForm />
+              <button onClick={() => setAuthMode('login')} className="w-full text-center mt-4 text-sm text-primary hover:underline">{t('auth.hasAccount')}</button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </AuthLayout>
     );
   }
 
-  if (showProfile) {
-    return <ProfilePage onBack={handleProfileBack} />;
-  }
+  if (showProfile) return <ProfilePage onBack={() => { setShowProfile(false); clearNewUserFlag(); }} />;
 
   return (
     <div className="flex h-screen">
       <div className="w-80 border-r flex flex-col bg-card">
-        <div className="p-4 border-b space-y-3">
+        <div className="p-4 border-b flex flex-col gap-3">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <h1 className="font-semibold">{t('appName')}</h1>
-            </div>
-            <div className="flex items-center gap-1">
+            <h1 className="font-semibold">{t('appName')}</h1>
+            <div className="flex gap-1">
               <LanguageSwitcher />
-              <Button variant="ghost" size="icon" onClick={() => setShowProfile(true)}>
-                <User className="h-5 w-5" />
-              </Button>
-              <Button variant="ghost" size="icon" onClick={logout}>
-                <LogOut className="h-5 w-5" />
-              </Button>
+              <Button variant="ghost" size="icon" onClick={() => setShowProfile(true)}><User className="h-5 w-5" /></Button>
+              <Button variant="ghost" size="icon" onClick={logout}><LogOut className="h-5 w-5" /></Button>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" className="w-full" onClick={() => setIsNewChatOpen(true)}>
-              <UserPlus className="h-4 w-4 mr-2" />
-              {t('chat.newChat')}
-            </Button>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" className="flex-1" onClick={() => setIsNewChatOpen(true)}><UserPlus className="h-4 w-4 mr-2" />{t('chat.newChat')}</Button>
+            <Button variant="outline" size="sm" className="flex-1" onClick={() => setIsCreateGroupOpen(true)}><Users className="h-4 w-4 mr-2" />{t('chat.createGroup')}</Button>
           </div>
         </div>
-        <div className="flex-1 overflow-hidden">
-          <ChatList
-            chats={contacts}
-            selectedChatId={selectedChat ? contacts.find(c => c.username === selectedChat)?.id || null : null}
-            onSelectChat={(id) => handleSelectChat(contacts.find(c => c.id === id)?.username || '')}
-          />
-        </div>
+        <ChatList chats={contacts} selectedChatId={contacts.find(c => c.username === selectedChat)?.id || null} onSelectChat={handleSelectChat} />
       </div>
       <div className="flex-1 flex flex-col">
         {selectedChat ? (
-          <ChatArea
-            recipient={selectedChat}
-            currentUserId={user.id}
-            currentUser={user.username}
-            contacts={contacts}
-            updateContactLastMessage={updateContactLastMessage}
-          />
+          <ChatArea recipient={selectedChat} currentUserId={user.id} currentUser={user.username} contacts={contacts} updateContactLastMessage={updateContactLastMessage} />
         ) : (
-          <div className="flex-1 flex items-center justify-center text-muted-foreground">
-            <p>{t('chat.selectChat')}</p>
-          </div>
+          <div className="flex-1 flex items-center justify-center text-muted-foreground">{t('chat.selectChat')}</div>
         )}
       </div>
-      <NewChatDialog
-        isOpen={isNewChatOpen}
-        onClose={() => setIsNewChatOpen(false)}
-        onChatCreated={handleCreateChat}
-        existingChats={contacts.map(c => c.username)}
-      />
+      <NewChatDialog isOpen={isNewChatOpen} onClose={() => setIsNewChatOpen(false)} onChatCreated={(u) => { setSelectedChat(u); send('GET_CHATS'); }} existingChats={contacts.map(c => c.username)} />
+      <CreateGroupDialog isOpen={isCreateGroupOpen} onClose={() => setIsCreateGroupOpen(false)} onGroupCreated={(id, name) => { setSelectedChat(`g:${id}:${name}`); send('GET_CHATS'); }} />
+      <Toaster />
     </div>
   );
 };
@@ -319,8 +208,9 @@ function App() {
       <SocketProvider>
         <E2EEProvider>
           <AuthProvider>
-            <AppContent />
-            <Toaster />
+            <GroupE2EEProvider>
+              <AppContent />
+            </GroupE2EEProvider>
           </AuthProvider>
         </E2EEProvider>
       </SocketProvider>

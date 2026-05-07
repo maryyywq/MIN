@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/card';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Search, UserPlus, X } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import { debounce } from '@/lib/utils';
 
 interface User {
@@ -20,7 +20,7 @@ interface NewChatDialogProps {
   isOpen: boolean;
   onClose: () => void;
   onChatCreated: (username: string) => void;
-  existingChats: string[]; // список уже открытых чатов (username)
+  existingChats: string[]; 
 }
 
 export const NewChatDialog: React.FC<NewChatDialogProps> = ({ isOpen, onClose, onChatCreated, existingChats }) => {
@@ -34,6 +34,7 @@ export const NewChatDialog: React.FC<NewChatDialogProps> = ({ isOpen, onClose, o
     debounce(async (q: string) => {
       if (q.length < 2) {
         setUsers([]);
+        setLoading(false);
         return;
       }
       setLoading(true);
@@ -43,39 +44,38 @@ export const NewChatDialog: React.FC<NewChatDialogProps> = ({ isOpen, onClose, o
   );
 
   useEffect(() => {
-    const handleSearchResult = (payload: string, multiline?: string) => {
+    // ФИКС: Регистрируем обработчик ТОЛЬКО если диалог открыт
+    if (!isOpen) return;
+
+    const handleSearchResult = (payload: string) => {
+      console.log('🔍 NewChatDialog received search result');
       setLoading(false);
-      if (multiline) {
+      if (payload && payload.startsWith('[')) {
         try {
-          const results = JSON.parse(multiline);
-          setUsers(results);
+          const results = JSON.parse(payload);
+          if (Array.isArray(results)) setUsers(results);
         } catch (e) {
           setUsers([]);
         }
-      } else {
-        setUsers([]);
       }
     };
 
     on('SEARCH_RESULT', handleSearchResult);
-    on('JSON', (_, multiline) => {
-      setLoading(false);
-      if (multiline) {
-        try {
-          const results = JSON.parse(multiline);
-          setUsers(results);
-        } catch { setUsers([]); }
-      }
-    });
+    
+    // При закрытии обязательно чистим за собой
     return () => {
       off('SEARCH_RESULT');
-      off('JSON');
     };
-  }, [on, off]);
+  }, [isOpen, on, off]);
 
   useEffect(() => {
-    searchUsers(query);
-  }, [query, searchUsers]);
+    if (isOpen && query.length >= 2) {
+      searchUsers(query);
+    } else {
+      setUsers([]);
+      setLoading(false);
+    }
+  }, [query, isOpen, searchUsers]);
 
   const handleSelectUser = (username: string) => {
     onChatCreated(username);
@@ -129,7 +129,7 @@ export const NewChatDialog: React.FC<NewChatDialogProps> = ({ isOpen, onClose, o
                     onClick={() => handleSelectUser(user.username)}
                   >
                     <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center overflow-hidden">
+                      <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center overflow-hidden shrink-0">
                         {user.avatar_url ? (
                           <img src={user.avatar_url} alt="" className="w-full h-full object-cover" />
                         ) : (
