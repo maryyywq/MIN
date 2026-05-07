@@ -47,6 +47,13 @@ export default {
     encryptedMessage: "Encrypted message",
     decryptionError: "Decryption error",
     you: "You",
+    reply: "Reply",
+    replyingTo: "Replying to",
+    editGroup: "Group Settings",
+    save: "Save",
+    members: "Members",
+    addMember: "Add Member",
+    removeMember: "Remove",
   },
   status: {
     online: "Online",

@@ -7,36 +7,41 @@ export function useWebSocket(url: string) {
   const [isConnected, setIsConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const handlersRef = useRef<Map<string, MessageHandler>>(new Map());
-  const queueRef = useRef<string[]>([]);
-  const bufferRef = useRef<string>('');
+  const bufferRef = useRef<string>(''); 
 
   useEffect(() => {
     const ws = new WebSocket(url);
     wsRef.current = ws;
 
     ws.onopen = () => {
+      console.log('✅ WebSocket Connected');
       setIsConnected(true);
-      queueRef.current.forEach(msg => ws.send(msg + '\n'));
-      queueRef.current = [];
+      bufferRef.current = ''; 
     };
 
     ws.onclose = () => setIsConnected(false);
     ws.onerror = (err) => console.error('WebSocket error', err);
 
     ws.onmessage = (event) => {
+      // Накапливаем данные
       bufferRef.current += event.data;
-      // Ищем полные строки, разделённые \n
-      const lines = bufferRef.current.split('\n');
+      
+      // Ищем концы строк
+      let lines = bufferRef.current.split('\n');
+      
+      // Оставляем последний (неполный) кусок в буфере
       bufferRef.current = lines.pop() || '';
+
       for (const line of lines) {
-        if (!line.trim()) continue;
-        console.log('📨 Received:', line);
-        const parsed = parseServerMessage(line);
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+
+        console.log('📨 Received Line:', trimmed);
+        const parsed = parseServerMessage(trimmed);
         const handler = handlersRef.current.get(parsed.status);
+        
         if (handler) {
           handler(parsed.payload, parsed.multiline);
-        } else {
-          console.log('Unhandled message:', parsed);
         }
       }
     };
@@ -47,13 +52,10 @@ export function useWebSocket(url: string) {
   const send = (message: string) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(message + '\n');
-    } else {
-      queueRef.current.push(message);
     }
   };
 
   const addHandler = (status: string, handler: MessageHandler) => {
-    console.log('Registering handler for status:', status);
     handlersRef.current.set(status, handler);
   };
 

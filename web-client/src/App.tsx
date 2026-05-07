@@ -57,18 +57,21 @@ const AppContent: React.FC = () => {
   const [showProfile, setShowProfile] = useState(false);
   const [chatsRequested, setChatsRequested] = useState(false);
 
-  // ФИКС: Мгновенное обновление перевода в списке чатов при смене языка
-  useEffect(() => {
-    if (isConnected && user) send('GET_CHATS');
-  }, [language, isConnected, user, send]);
+  useEffect(() => { if (!user) setChatsRequested(false); }, [user]);
 
-  const updateContactLastMessage = (username: string, newLastMessage?: { content: string; sentAt: string; deleted?: boolean }) => {
+  const updateContactLastMessage = useCallback((username: string, newLastMessage?: { content: string; sentAt: string; deleted?: boolean }) => {
     setContacts(prev => prev.map(c => c.username === username ? { ...c, lastMessage: newLastMessage } : c));
+  }, []);
+
+  const handleProfileBack = () => {
+    setShowProfile(false);
+    clearNewUserFlag();
   };
 
-  const handleChats = async (payload: string, multiline?: string) => {
+  const handleChats = useCallback(async (payload: string, multiline?: string) => {
     const jsonStr = (payload && payload.startsWith('[')) ? payload : (multiline || '');
     if (!jsonStr) return;
+
     try {
       const rawChats = JSON.parse(jsonStr);
       const processed = await Promise.all(rawChats.map(async (c: any) => {
@@ -76,7 +79,10 @@ const AppContent: React.FC = () => {
         const isMine = c.last_sender_id === user?.id;
         let isSystem = false;
 
-        if (lastContent && !c.last_deleted) {
+        if (c.last_deleted) {
+          lastContent = t('chat.deletedMessage');
+          isSystem = true;
+        } else if (lastContent) {
           if (c.chat_type === 'group') {
             try {
               const key = await getGroupKey(c.id);
@@ -96,9 +102,6 @@ const AppContent: React.FC = () => {
               } catch (e) { lastContent = t('chat.decryptionError'); isSystem = true; }
             }
           }
-        } else if (c.last_deleted) {
-          lastContent = t('chat.deletedMessage');
-          isSystem = true;
         }
 
         if (isMine && !c.last_deleted && !isSystem) {
@@ -109,7 +112,7 @@ const AppContent: React.FC = () => {
           id: c.id,
           name: c.chat_type === 'group' ? (c.other_display_name || c.name || 'Group') : (c.other_display_name || c.other_username || 'Chat'),
           username: c.chat_type === 'group' ? `g:${c.id}:${c.other_display_name || c.name || 'Group'}` : c.other_username,
-          avatar: c.other_avatar_url,
+          avatar: c.other_avatar_url || c.avatar_url,
           status: c.other_status || 'offline',
           lastMessage: { content: lastContent, sentAt: c.last_sent_at },
           chatType: c.chat_type
@@ -117,19 +120,18 @@ const AppContent: React.FC = () => {
       }));
       setContacts(processed);
     } catch (e) {}
-  };
+  }, [user, t, language, getGroupKey, decryptGroupMessage, getPublicKeyForUser]);
 
   useEffect(() => {
     on('CHATS', handleChats);
     return () => off('CHATS');
-  }, [on, off, user, t, language]);
+  }, [on, off, handleChats]);
 
   useEffect(() => {
-    if (user && isConnected && !chatsRequested) {
+    if (isConnected && user) {
       send('GET_CHATS');
-      setChatsRequested(true);
     }
-  }, [user, isConnected, chatsRequested, send]);
+  }, [language, isConnected, user, send]);
 
   useEffect(() => {
     const handleEvents = () => send('GET_CHATS');
@@ -138,6 +140,13 @@ const AppContent: React.FC = () => {
     on('MESSAGE_UPDATED', handleEvents);
     return () => { off('NEW_CHAT'); off('GROUP_INVITE'); off('MESSAGE_UPDATED'); };
   }, [on, off, send]);
+
+  useEffect(() => {
+    if (user && isConnected && !chatsRequested) {
+      send('GET_CHATS');
+      setChatsRequested(true);
+    }
+  }, [user, isConnected, chatsRequested, send]);
 
   const handleSelectChat = (id: number) => {
     const contact = contacts.find(c => c.id === id);
@@ -154,12 +163,12 @@ const AppContent: React.FC = () => {
           {authMode === 'login' ? (
             <motion.div key="login" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }}>
               <LoginForm />
-              <button onClick={() => setAuthMode('register')} className="w-full text-center mt-4 text-sm text-primary hover:underline">{t('auth.noAccount')}</button>
+              <button onClick={() => setAuthMode('register')} className="w-full text-center mt-4 text-sm text-primary hover:underline font-medium">{t('auth.noAccount')}</button>
             </motion.div>
           ) : (
             <motion.div key="register" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }}>
               <RegisterForm />
-              <button onClick={() => setAuthMode('login')} className="w-full text-center mt-4 text-sm text-primary hover:underline">{t('auth.hasAccount')}</button>
+              <button onClick={() => setAuthMode('login')} className="w-full text-center mt-4 text-sm text-primary hover:underline font-medium">{t('auth.hasAccount')}</button>
             </motion.div>
           )}
         </AnimatePresence>
@@ -167,32 +176,49 @@ const AppContent: React.FC = () => {
     );
   }
 
-  if (showProfile) return <ProfilePage onBack={() => { setShowProfile(false); clearNewUserFlag(); }} />;
+  if (showProfile) return <ProfilePage onBack={handleProfileBack} />;
 
   return (
     <div className="flex h-screen">
       <div className="w-80 border-r flex flex-col bg-card">
-        <div className="p-4 border-b flex flex-col gap-3">
+        <div className="p-4 border-b space-y-3">
           <div className="flex items-center justify-between">
-            <h1 className="font-semibold">{t('appName')}</h1>
-            <div className="flex gap-1">
+            <div className="flex items-center gap-2"><h1 className="font-semibold">{t('appName')}</h1></div>
+            <div className="flex items-center gap-1">
               <LanguageSwitcher />
               <Button variant="ghost" size="icon" onClick={() => setShowProfile(true)}><User className="h-5 w-5" /></Button>
               <Button variant="ghost" size="icon" onClick={logout}><LogOut className="h-5 w-5" /></Button>
             </div>
           </div>
           <div className="flex gap-2">
-            <Button variant="outline" size="sm" className="flex-1" onClick={() => setIsNewChatOpen(true)}><UserPlus className="h-4 w-4 mr-2" />{t('chat.newChat')}</Button>
-            <Button variant="outline" size="sm" className="flex-1" onClick={() => setIsCreateGroupOpen(true)}><Users className="h-4 w-4 mr-2" />{t('chat.createGroup')}</Button>
+            <Button variant="outline" size="sm" className="flex-1" onClick={() => setIsNewChatOpen(true)}>
+              <UserPlus className="h-4 w-4 mr-2" />{t('chat.newChat')}
+            </Button>
+            <Button variant="outline" size="sm" className="flex-1" onClick={() => setIsCreateGroupOpen(true)}>
+              <Users className="h-4 w-4 mr-2" />{t('chat.createGroup')}
+            </Button>
           </div>
         </div>
-        <ChatList chats={contacts} selectedChatId={contacts.find(c => c.username === selectedChat)?.id || null} onSelectChat={handleSelectChat} />
+        <div className="flex-1 overflow-hidden">
+          <ChatList
+            chats={contacts}
+            selectedChatId={selectedChat ? contacts.find(c => c.username === selectedChat)?.id || null : null}
+            onSelectChat={handleSelectChat}
+          />
+        </div>
       </div>
       <div className="flex-1 flex flex-col">
         {selectedChat ? (
-          <ChatArea recipient={selectedChat} currentUserId={user.id} currentUser={user.username} contacts={contacts} updateContactLastMessage={updateContactLastMessage} />
+          <ChatArea
+            key={selectedChat} 
+            recipient={selectedChat}
+            currentUserId={user.id}
+            currentUser={user.username}
+            contacts={contacts}
+            updateContactLastMessage={updateContactLastMessage}
+          />
         ) : (
-          <div className="flex-1 flex items-center justify-center text-muted-foreground">{t('chat.selectChat')}</div>
+          <div className="flex-1 flex items-center justify-center text-muted-foreground"><p>{t('chat.selectChat')}</p></div>
         )}
       </div>
       <NewChatDialog isOpen={isNewChatOpen} onClose={() => setIsNewChatOpen(false)} onChatCreated={(u) => { setSelectedChat(u); send('GET_CHATS'); }} existingChats={contacts.map(c => c.username)} />

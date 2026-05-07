@@ -47,6 +47,13 @@ export default {
     encryptedMessage: "Зашифрованное сообщение",
     decryptionError: "Ошибка расшифровки",
     you: "Вы",
+    reply: "Ответить",
+    replyingTo: "Ответ на",
+    editGroup: "Настройки группы",
+    save: "Сохранить",
+    members: "Участники",
+    addMember: "Добавить участника",
+    removeMember: "Удалить",
   },
   status: {
     online: "В сети",

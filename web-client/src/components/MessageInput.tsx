@@ -9,10 +9,11 @@ interface MessageInputProps {
   onSend: (text: string) => void;
   disabled?: boolean;
   editMsg?: Message | null;
+  replyMsg?: Message | null;
   onCancelEdit?: () => void;
 }
 
-export const MessageInput: React.FC<MessageInputProps> = ({ onSend, disabled, editMsg, onCancelEdit }) => {
+export const MessageInput: React.FC<MessageInputProps> = ({ onSend, disabled, editMsg, replyMsg, onCancelEdit }) => {
   const [text, setText] = useState('');
   const { t } = useLanguage();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -29,28 +30,36 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSend, disabled, ed
     if (text.trim()) {
       onSend(text);
       setText('');
-      if (editMsg && onCancelEdit) onCancelEdit();
+      if ((editMsg || replyMsg) && onCancelEdit) onCancelEdit();
     }
   };
 
   return (
-    <form onSubmit={handleSubmit} className="border-t p-4 flex gap-2 items-center">
-      {editMsg && (
-        <Button variant="ghost" size="icon" onClick={onCancelEdit} type="button">
-          <X className="h-4 w-4" />
-        </Button>
+    <div className="border-t p-4 flex flex-col gap-2">
+      {/* ПРЕВЬЮ ОТВЕТА ИЛИ РЕДАКТИРОВАНИЯ */}
+      {(editMsg || replyMsg) && (
+        <div className="bg-muted p-2 rounded-md flex justify-between items-center border-l-4 border-primary">
+          <div className="text-xs truncate mr-2">
+            <p className="font-bold">{editMsg ? t('chat.edit') : t('chat.replyingTo')}</p>
+            <p className="opacity-70 truncate">{(editMsg || replyMsg)?.content}</p>
+          </div>
+          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={onCancelEdit}><X className="h-4 w-4" /></Button>
+        </div>
       )}
-      <Input
-        ref={inputRef}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder={t('chat.typeMessage')}
-        disabled={disabled}
-        className="flex-1"
-      />
-      <Button type="submit" size="icon" disabled={disabled || !text.trim()}>
-        <Send className="h-4 w-4" />
-      </Button>
-    </form>
+
+      <form onSubmit={handleSubmit} className="flex gap-2 items-center">
+        <Input
+          ref={inputRef}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder={t('chat.typeMessage')}
+          disabled={disabled}
+          className="flex-1"
+        />
+        <Button type="submit" size="icon" disabled={disabled || !text.trim()}>
+          <Send className="h-4 w-4" />
+        </Button>
+      </form>
+    </div>
   );
 };

@@ -39,11 +39,9 @@ void add_active_user(int user_id, struct lws *wsi) {
     pthread_mutex_lock(&active_mutex);
     for (int i = 0; i < active_count; i++) {
         if (active_users[i].user_id == user_id) {
-            for (int j = i; j < active_count - 1; j++) {
-                active_users[j] = active_users[j + 1];
-            }
-            active_count--;
-            break;
+            active_users[i].wsi = wsi; // Обновляем wsi для существующего юзера
+            pthread_mutex_unlock(&active_mutex);
+            return;
         }
     }
     if (active_count < MAX_ACTIVE_USERS) {
@@ -96,16 +94,12 @@ void send_to_user(int user_id, const char *data, size_t len) {
 }
 // -------------------------------------------------------
 
-// Вспомогательные функции для динамического буфера
 static void ensure_buffer_capacity(client_state_t *state, size_t required) {
     if (state->ws_buffer_capacity >= required) return;
     size_t new_cap = state->ws_buffer_capacity ? state->ws_buffer_capacity * 2 : 4096;
     while (new_cap < required) new_cap *= 2;
     char *new_buf = realloc(state->ws_buffer, new_cap);
-    if (!new_buf) {
-        logger_write("Failed to expand WebSocket buffer");
-        return;
-    }
+    if (!new_buf) return;
     state->ws_buffer = new_buf;
     state->ws_buffer_capacity = new_cap;
 }
@@ -129,66 +123,42 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
             if (!state) return -1;
             state->fd = -1;
             state->wsi = wsi;
-            state->user_id = 0;
-            state->login[0] = '\0';
-            state->ws_buffer = NULL;
-            state->ws_buffer_len = 0;
-            state->ws_buffer_capacity = 0;
             state->db_conn = db_connect(config.db_conninfo);
-            if (!state->db_conn) {
-                free(state);
-                return -1;
-            }
+            if (!state->db_conn) { free(state); return -1; }
             lws_set_wsi_user(wsi, state);
             logger_write("WebSocket client connected");
             send_response(state, "WELCOME", "Messenger Server v1.0 (WebSocket)");
             break;
 
         case LWS_CALLBACK_RECEIVE:
-            state = (client_state_t *)lws_wsi_user(wsi);
             if (!state || !in || len == 0) break;
-
             append_to_buffer(state, in, len);
-
             char *start = state->ws_buffer;
             char *newline;
             while ((newline = strchr(start, '\n')) != NULL) {
                 *newline = '\0';
                 char *cmd = strdup(start);
                 if (cmd) {
-                    char *cr = strchr(cmd, '\r');
-                    if (cr) *cr = '\0';
-                    logger_write("[WS, user=%s] CMD: %s",
-                                 state->login[0] ? state->login : "<anon>",
-                                 cmd);
+                    char *cr = strchr(cmd, '\r'); if (cr) *cr = '\0';
                     process_command(state, cmd);
                     free(cmd);
                 }
                 start = newline + 1;
             }
-
             size_t remaining = state->ws_buffer_len - (start - state->ws_buffer);
             if (remaining > 0) {
                 memmove(state->ws_buffer, start, remaining);
                 state->ws_buffer_len = remaining;
                 state->ws_buffer[remaining] = '\0';
-            } else {
-                state->ws_buffer_len = 0;
-                state->ws_buffer[0] = '\0';
-            }
+            } else { state->ws_buffer_len = 0; state->ws_buffer[0] = '\0'; }
             break;
 
         case LWS_CALLBACK_CLOSED:
-            state = (client_state_t *)lws_wsi_user(wsi);
             if (state) {
                 logger_write("WebSocket client disconnected");
                 if (state->user_id != 0) {
                     remove_active_user(state->user_id);
-                    db_log_event(state->db_conn, "user_logout", state->user_id, NULL, "websocket closed");
-                    char query[128];
-                    snprintf(query, sizeof(query),
-                             "UPDATE users SET status = 'offline', last_seen = NOW() WHERE id = %d",
-                             state->user_id);
+                    char query[128]; snprintf(query, 128, "UPDATE users SET status = 'offline' WHERE id = %d", state->user_id);
                     PQexec(state->db_conn, query);
                 }
                 db_disconnect(state->db_conn);
@@ -197,8 +167,7 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
             }
             break;
 
-        default:
-            break;
+        default: break;
     }
     return 0;
 }
@@ -209,8 +178,11 @@ static struct lws_protocols protocols[] = {
         .callback = callback_ws,
         .per_session_data_size = sizeof(client_state_t),
         .rx_buffer_size = 4 * 1024 * 1024,
+        .id = 0,
+        .user = NULL,
+        .tx_packet_size = 0 // ФИКС: Явно инициализируем поле, на которое ругался компилятор
     },
-    { NULL, NULL, 0, 0 }
+    { NULL, NULL, 0, 0, 0, NULL, 0 } // ФИКС: Добавлен еще один ноль для терминатора
 };
 
 void* ws_server_thread(void *arg) {
@@ -222,9 +194,8 @@ void* ws_server_thread(void *arg) {
     info.protocols = protocols;
     info.gid = -1;
     info.uid = -1;
-    info.max_http_header_data = 4 * 1024 * 1024;      // 4 MB
-    info.pt_serv_buf_size = 4 * 1024 * 1024;          // 4 MB
-    // max_frame_size отсутствует в версии 4.3, не используем
+    info.max_http_header_data = 32768; // Лимит short unsigned int
+    info.pt_serv_buf_size = 4 * 1024 * 1024;
 
     struct lws_context *context = lws_create_context(&info);
     if (!context) {
@@ -233,11 +204,9 @@ void* ws_server_thread(void *arg) {
     }
 
     logger_write("WebSocket server started on port %d", config.ws_port);
-
     while (server_running) {
         lws_service(context, 50);
     }
-
     lws_context_destroy(context);
     logger_write("WebSocket server stopped");
     return NULL;
