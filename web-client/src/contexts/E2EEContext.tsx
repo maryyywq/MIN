@@ -17,7 +17,7 @@ const E2EEContext = createContext<E2EEContextValue | null>(null);
 export const E2EEProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isReady, setIsReady] = useState(false);
   const { send, on, off } = useSocket();
-  const keyCache = useRef<Map<string, string>>(new Map());
+  const keyCache = useRef<Map<string, string | null>>(new Map());
   const pendingRequests = useRef<Map<string, (key: string | null) => void>>(new Map());
 
   useEffect(() => {
@@ -27,17 +27,20 @@ export const E2EEProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const spaceIdx = payload.indexOf(' ');
       if (spaceIdx === -1) return;
       const username = payload.slice(0, spaceIdx);
-      const key = payload.slice(spaceIdx + 1);
-      keyCache.current.set(username, key);
+      let key = payload.slice(spaceIdx + 1);
+      
+      const finalKey = key === 'NONE' ? null : key;
+      
+      keyCache.current.set(username, finalKey);
       const resolver = pendingRequests.current.get(username);
       if (resolver) {
-        resolver(key);
+        resolver(finalKey);
         pendingRequests.current.delete(username);
       }
     };
 
     on('PUBLIC_KEY', handlePublicKey);
-    return () => off('PUBLIC_KEY');
+    return () => off('PUBLIC_KEY', handlePublicKey); // <--- ПЕРЕДАЕМ HANDLER
   }, [on, off]);
 
   const generateKeys = async () => {
@@ -57,23 +60,22 @@ export const E2EEProvider: React.FC<{ children: React.ReactNode }> = ({ children
           pendingRequests.current.delete(username);
           resolve(null);
         }
-      }, 10000); // 10 секунд таймаут
+      }, 5000); 
     });
   };
 
   const encryptForUser = async (message: string, username: string): Promise<string> => {
     const recipientKey = await getPublicKeyForUser(username);
-    if (!recipientKey) throw new Error(`No public key for ${username}`);
+    if (!recipientKey) throw new Error(`Пользователь ${username} еще не создал ключи шифрования. Переписка невозможна.`);
     return e2ee.encryptMessage(message, recipientKey);
   };
 
   const decryptFromUser = async (encrypted: string, senderUsername: string): Promise<string> => {
     const senderKey = await getPublicKeyForUser(senderUsername);
-    if (!senderKey) throw new Error(`No public key for ${senderUsername}`);
+    if (!senderKey) return encrypted;
     try {
       return e2ee.decryptMessage(encrypted, senderKey);
     } catch (e) {
-      // Если расшифровка не удалась — возвращаем исходную строку (возможно, сообщение не было зашифровано)
       return encrypted;
     }
   };

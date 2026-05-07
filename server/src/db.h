@@ -31,10 +31,9 @@ char* db_get_chats(PGconn *conn, int user_id);
 int db_get_private_chat_id(PGconn *conn, int user1, int user2);
 
 bool db_edit_message(PGconn *conn, int message_id, int sender_id, const char *new_content);
-bool db_delete_message(PGconn *conn, int message_id, int sender_id);
+bool db_delete_message_any(PGconn *conn, int message_id);
 
 int db_create_private_chat_if_not_exists(PGconn *conn, int user1_id, int user2_id);
-bool db_delete_message_any(PGconn *conn, int message_id);
 
 // Групповые чаты
 int  db_create_group(PGconn *conn, const char *group_name, int owner_id);
@@ -42,7 +41,6 @@ bool db_add_group_member(PGconn *conn, int group_id, int user_id);
 bool db_add_group_member_with_key(PGconn *conn, int group_id, int user_id, const char *encrypted_key);
 bool db_remove_group_member(PGconn *conn, int group_id, int user_id);
 char* db_get_group_members(PGconn *conn, int group_id);
-char* db_get_group_chats(PGconn *conn, int user_id);
 char* db_get_group_history(PGconn *conn, int group_id, int limit);
 char* db_get_group_keys(PGconn *conn, int group_id);
 bool db_update_group_info(PGconn *conn, int gid, const char *name, const char *avatar);

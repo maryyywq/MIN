@@ -2,15 +2,9 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import { useSocket } from './SocketContext';
 import { useE2EE } from './E2EEContext';
 import { e2ee } from '@/services/e2ee';
-import toast from 'react-hot-toast';
-import { useLanguage } from '@/i18n/LanguageContext';
+import { getServerUrl } from '@/lib/utils';
 
-interface User {
-  id: number;
-  username: string;
-  displayName?: string;
-  avatar?: string;
-}
+interface User { id: number; username: string; displayName?: string; avatar?: string; }
 
 interface AuthContextValue {
   user: User | null;
@@ -32,21 +26,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [error, setError] = useState<string | null>(null);
   const [isNewUser, setIsNewUser] = useState(false);
   const { send, on, off, isConnected } = useSocket();
-  const { t } = useLanguage();
   const { generateKeys, hasKeys, publicKey } = useE2EE();
   const autoLoginAttemptedRef = useRef(false);
 
   const applyProfileJson = (jsonStr: string) => {
     try {
       const profile = JSON.parse(jsonStr);
-      setUser(prev => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          displayName: profile.display_name,
-          avatar: profile.avatar_url
-        };
-      });
+      setUser(prev => prev ? { ...prev, displayName: profile.display_name, avatar: getServerUrl(profile.avatar_url) } : prev);
     } catch (e) {}
   };
 
@@ -64,72 +50,85 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [isConnected]);
 
   useEffect(() => {
-    const handleOk = (payload: string) => {
-      if (/^\d+$/.test(payload)) {
-        const uid = parseInt(payload, 10);
-        const username = localStorage.getItem('pending_login') || localStorage.getItem('saved_username');
-        if (username) {
+    const handleProfile = (payload: string) => { if (payload.startsWith('{')) applyProfileJson(payload); };
+    const handleBye = () => setUser(null);
+
+    on('PROFILE', handleProfile);
+    on('BYE', handleBye);
+
+    return () => { off('PROFILE', handleProfile); off('BYE', handleBye); };
+  }, [on, off]);
+
+  // ИСПРАВЛЕНО: Теперь возвращает Promise, который резолвится при ОК и реджектится при ERROR
+  const login = (username: string, password: string, remember = true): Promise<void> => {
+    return new Promise((resolve, reject) => {
+      const handleOk = (payload: string) => {
+        if (/^\d+$/.test(payload)) {
+          const uid = parseInt(payload, 10);
           setUser({ id: uid, username });
           localStorage.setItem('current_user_id', uid.toString());
+          if (remember) {
+            localStorage.setItem('saved_username', username);
+            localStorage.setItem('saved_password', password);
+          }
           send('GET_PROFILE');
-          localStorage.removeItem('pending_login');
           e2ee.init().then(() => {
             if (!e2ee.hasKeys()) {
               const keys = e2ee.generateAndSaveKeyPair();
               send(`UPDATE_PUBLIC_KEY ${keys.publicKey}`);
-            } else {
-              send(`UPDATE_PUBLIC_KEY ${e2ee.getPublicKey()}`);
-            }
+            } else send(`UPDATE_PUBLIC_KEY ${e2ee.getPublicKey()}`);
           });
+          cleanup();
+          resolve();
         }
-        setError(null);
-      } else if (payload.startsWith('Registration successful')) {
-        const pendingUsername = localStorage.getItem('pending_register_username');
-        const pendingPassword = localStorage.getItem('pending_register_password');
-        if (pendingUsername && pendingPassword) {
-          localStorage.setItem('pending_login', pendingUsername);
-          send(`LOGIN ${pendingUsername} ${pendingPassword}`);
-          setIsNewUser(true);
-        }
-      } else if (payload.startsWith('Profile updated')) {
-        send('GET_PROFILE');
-      }
-    };
+      };
 
-    const handleProfile = (payload: string) => {
-      if (payload.startsWith('{')) applyProfileJson(payload);
-    };
+      const handleError = (payload: string) => {
+        setError(payload);
+        cleanup();
+        reject(new Error(payload));
+      };
 
-    on('OK', handleOk);
-    on('PROFILE', handleProfile);
-    on('BYE', () => setUser(null));
+      const cleanup = () => { off('OK', handleOk); off('ERROR', handleError); };
 
-    return () => {
-      off('OK'); off('PROFILE'); off('BYE');
-    };
-  }, [on, off, send]);
-
-  const login = async (username: string, password: string, remember = true) => {
-    localStorage.setItem('pending_login', username);
-    if (remember) {
-      localStorage.setItem('saved_username', username);
-      localStorage.setItem('saved_password', password);
-    }
-    send(`LOGIN ${username} ${password}`);
+      on('OK', handleOk);
+      on('ERROR', handleError);
+      send(`LOGIN ${username} ${password}`);
+    });
   };
 
-  const register = async (username: string, password: string) => {
-    let pubKey = publicKey;
-    if (!hasKeys) {
-      const keys = await generateKeys();
-      pubKey = keys.publicKey;
-    }
-    localStorage.setItem('pending_register_username', username);
-    localStorage.setItem('pending_register_password', password);
-    send(`REGISTER ${username} ${password} ${pubKey}`);
+  const register = (username: string, password: string): Promise<void> => {
+    return new Promise(async (resolve, reject) => {
+      let pubKey = publicKey;
+      if (!hasKeys) { const keys = await generateKeys(); pubKey = keys.publicKey; }
+
+      const handleOk = () => {
+        setIsNewUser(true);
+        cleanup();
+        login(username, password, false).then(resolve).catch(reject);
+      };
+
+      const handleError = (payload: string) => {
+        setError(payload);
+        cleanup();
+        reject(new Error(payload));
+      };
+
+      const cleanup = () => { off('OK', handleOk); off('ERROR', handleError); };
+
+      on('OK', handleOk);
+      on('ERROR', handleError);
+      send(`REGISTER ${username} ${password} ${pubKey}`);
+    });
   };
 
-  const logout = () => { send('LOGOUT'); setUser(null); };
+  const logout = () => { 
+    localStorage.removeItem('saved_username');
+    localStorage.removeItem('saved_password');
+    send('LOGOUT'); 
+    setUser(null); 
+  };
+  
   const updateProfile = async (data: { displayName?: string; avatar?: string }) => {
     const parts = ['UPDATE_PROFILE'];
     if (data.displayName) parts.push(`DISPLAY_NAME "${data.displayName}"`);

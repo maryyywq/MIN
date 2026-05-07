@@ -60,6 +60,7 @@ bool db_register_user(PGconn *conn, const char *login, const char *password, con
         2, NULL, params, NULL, NULL, 0);
 
     if (PQresultStatus(res) != PGRES_TUPLES_OK) {
+        log_db_error(conn, "db_register_user");
         PQclear(res);
         PQexec(conn, "ROLLBACK");
         return false;
@@ -135,6 +136,26 @@ int db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const
 
     int id = 0;
     if (PQresultStatus(res) == PGRES_TUPLES_OK) id = atoi(PQgetvalue(res, 0, 0));
+    else log_db_error(conn, "db_save_private_message");
+    PQclear(res);
+    return id;
+}
+
+int db_create_private_chat_if_not_exists(PGconn *conn, int user1_id, int user2_id) {
+    int min = user1_id < user2_id ? user1_id : user2_id;
+    int max = user1_id > user2_id ? user1_id : user2_id;
+    char q[256];
+    snprintf(q, 256, "SELECT id FROM private_chats WHERE user1_id = %d AND user2_id = %d", min, max);
+    PGresult *res = PQexec(conn, q);
+    if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) {
+        int id = atoi(PQgetvalue(res, 0, 0));
+        PQclear(res);
+        return id;
+    }
+    PQclear(res);
+    snprintf(q, 256, "INSERT INTO private_chats (user1_id, user2_id) VALUES (%d, %d) RETURNING id", min, max);
+    res = PQexec(conn, q);
+    int id = (PQresultStatus(res) == PGRES_TUPLES_OK) ? atoi(PQgetvalue(res, 0, 0)) : 0;
     PQclear(res);
     return id;
 }
@@ -146,7 +167,6 @@ char* db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit
     sprintf(cid_s, "%d", chat_id); sprintf(lim_s, "%d", limit);
     params[0] = cid_s; params[1] = lim_s;
 
-    // ФИКС: REGEXP_REPLACE удаляет переносы строк, чтобы не ломать JSON
     PGresult *res = PQexecParams(conn,
         "SELECT REGEXP_REPLACE(COALESCE(json_agg(t)::text, '[]'), '[\\n\\r]+', ' ', 'g') FROM ("
         "  SELECT id, sender_id, content, sent_at, edited_at, deleted, reply_to_id "
@@ -198,6 +218,7 @@ bool db_update_profile(PGconn *conn, int user_id, const char *display_name, cons
     params[0] = display_name; params[1] = avatar_url; params[2] = uid_s;
     PGresult *res = PQexecParams(conn, "UPDATE users SET display_name = COALESCE($1, display_name), avatar_url = COALESCE($2, avatar_url) WHERE id = $3", 3, NULL, params, NULL, NULL, 0);
     bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    if (!ok) log_db_error(conn, "db_update_profile");
     PQclear(res);
     return ok;
 }
@@ -225,6 +246,7 @@ bool db_save_public_key(PGconn *conn, int user_id, const char *public_key) {
     params[0] = uid_s; params[1] = public_key;
     PGresult *res = PQexecParams(conn, "INSERT INTO user_keys (user_id, public_key) VALUES ($1, $2) ON CONFLICT (user_id) DO UPDATE SET public_key = $2, updated_at = NOW()", 2, NULL, params, NULL, NULL, 0);
     bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    if (!ok) log_db_error(conn, "db_save_public_key");
     PQclear(res);
     return ok;
 }
@@ -276,14 +298,6 @@ int db_get_private_chat_id(PGconn *conn, int user1, int user2) {
     return chat_id;
 }
 
-bool db_delete_message(PGconn *conn, int message_id, int sender_id) {
-    char stmt[256]; snprintf(stmt, 256, "UPDATE messages SET deleted = TRUE WHERE id = %d AND sender_id = %d", message_id, sender_id);
-    PGresult *res = PQexec(conn, stmt);
-    bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
-    PQclear(res);
-    return ok;
-}
-
 bool db_edit_message(PGconn *conn, int message_id, int sender_id, const char *new_content) {
     const char *params[3];
     char mid_s[12], sid_s[12]; sprintf(mid_s, "%d", message_id); sprintf(sid_s, "%d", sender_id);
@@ -295,24 +309,11 @@ bool db_edit_message(PGconn *conn, int message_id, int sender_id, const char *ne
     return ok;
 }
 
-int db_create_private_chat_if_not_exists(PGconn *conn, int user1_id, int user2_id) {
-    int min = user1_id < user2_id ? user1_id : user2_id;
-    int max = user1_id > user2_id ? user1_id : user2_id;
-    char q[256]; snprintf(q, 256, "SELECT id FROM private_chats WHERE user1_id = %d AND user2_id = %d", min, max);
-    PGresult *res = PQexec(conn, q);
-    if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) { int id = atoi(PQgetvalue(res, 0, 0)); PQclear(res); return id; }
-    PQclear(res);
-    snprintf(q, 256, "INSERT INTO private_chats (user1_id, user2_id) VALUES (%d, %d) RETURNING id", min, max);
-    res = PQexec(conn, q);
-    int id = (PQresultStatus(res) == PGRES_TUPLES_OK) ? atoi(PQgetvalue(res, 0, 0)) : 0;
-    PQclear(res);
-    return id;
-}
-
 bool db_delete_message_any(PGconn *conn, int message_id) {
     char stmt[128]; snprintf(stmt, 128, "UPDATE messages SET deleted = TRUE WHERE id = %d", message_id);
     PGresult *res = PQexec(conn, stmt);
     bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    if (!ok) log_db_error(conn, "db_delete_message_any");
     PQclear(res);
     return ok;
 }
@@ -323,6 +324,7 @@ int db_create_group(PGconn *conn, const char *group_name, int owner_id) {
     params[0] = group_name; params[1] = oid_s;
     PGresult *res = PQexecParams(conn, "INSERT INTO group_chats (name, owner_id) VALUES ($1, $2) RETURNING id", 2, NULL, params, NULL, NULL, 0);
     int id = (PQresultStatus(res) == PGRES_TUPLES_OK) ? atoi(PQgetvalue(res, 0, 0)) : 0;
+    if (id == 0) log_db_error(conn, "db_create_group");
     PQclear(res);
     return id;
 }
@@ -331,6 +333,7 @@ bool db_add_group_member(PGconn *conn, int group_id, int user_id) {
     char q[128]; snprintf(q, 128, "INSERT INTO group_members (group_id, user_id) VALUES (%d, %d) ON CONFLICT DO NOTHING", group_id, user_id);
     PGresult *res = PQexec(conn, q);
     bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    if (!ok) log_db_error(conn, "db_add_group_member");
     PQclear(res);
     return ok;
 }
@@ -342,20 +345,22 @@ bool db_add_group_member_with_key(PGconn *conn, int group_id, int user_id, const
     params[0] = gid_s; params[1] = uid_s; params[2] = encrypted_key;
     PGresult *res = PQexecParams(conn, "INSERT INTO group_keys (group_id, user_id, encrypted_key) VALUES ($1, $2, $3) ON CONFLICT (group_id, user_id) DO UPDATE SET encrypted_key = $3", 3, NULL, params, NULL, NULL, 0);
     bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    if (!ok) log_db_error(conn, "db_add_group_member_with_key");
     PQclear(res);
     return ok;
 }
 
 bool db_remove_group_member(PGconn *conn, int group_id, int user_id) {
-    char q[128]; snprintf(q, 128, "DELETE FROM group_members WHERE group_id = %d AND user_id = %d", group_id, user_id);
+    char q[512]; snprintf(q, 512, "DELETE FROM group_members WHERE group_id = %d AND user_id = %d", group_id, user_id);
     PGresult *res = PQexec(conn, q);
     bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    if (!ok) log_db_error(conn, "db_remove_group_member");
     PQclear(res);
     return ok;
 }
 
 char* db_get_group_members(PGconn *conn, int group_id) {
-    char q[128]; snprintf(q, 128, "SELECT REGEXP_REPLACE(COALESCE(json_agg(user_id)::text, '[]'), '[\\n\\r]+', ' ', 'g') FROM group_members WHERE group_id = %d", group_id);
+    char q[512]; snprintf(q, 512, "SELECT REGEXP_REPLACE(COALESCE(json_agg(user_id)::text, '[]'), '[\\n\\r]+', ' ', 'g') FROM group_members WHERE group_id = %d", group_id);
     PGresult *res = PQexec(conn, q);
     char *result = (PQresultStatus(res) == PGRES_TUPLES_OK && !PQgetisnull(res, 0, 0)) ? strdup(PQgetvalue(res, 0, 0)) : strdup("[]");
     PQclear(res);
@@ -389,6 +394,7 @@ int db_save_group_message(PGconn *conn, int group_id, int sender_id, const char 
     if (reply_to_id > 0) { sprintf(rt_id, "%d", reply_to_id); params[4] = rt_id; } else params[4] = NULL;
     PGresult *res = PQexecParams(conn, "INSERT INTO messages (chat_id, sender_id, content, chat_type, reply_to_id, sent_at) VALUES ($1, $2, $3, $4, $5, NOW()) RETURNING id", 5, NULL, params, NULL, NULL, 0);
     int id = (PQresultStatus(res) == PGRES_TUPLES_OK) ? atoi(PQgetvalue(res, 0, 0)) : 0;
+    if (id == 0) log_db_error(conn, "db_save_group_message");
     PQclear(res);
     return id;
 }
@@ -407,6 +413,7 @@ bool db_update_group_info(PGconn *conn, int gid, const char *name, const char *a
     params[0] = gid_s; params[1] = name; params[2] = avatar;
     PGresult *res = PQexecParams(conn, "UPDATE group_chats SET name = COALESCE($2, name), avatar_url = COALESCE($3, avatar_url) WHERE id = $1", 3, NULL, params, NULL, NULL, 0);
     bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    if (!ok) log_db_error(conn, "db_update_group_info");
     PQclear(res);
     return ok;
 }

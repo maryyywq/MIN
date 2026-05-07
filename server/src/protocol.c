@@ -20,48 +20,73 @@
 #include "config.h"
 #include "ws_server.h"
 
-#define BUFFER_SIZE (256 * 1024)
-
 extern server_config_t config;
 
-// --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
+static const char base64_table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-// Сохранение аватара из Base64 в физический файл
+void base64_decode(const char *src, unsigned char *target) {
+    int i, j = 0;
+    int d[4];
+    for (i = 0; src[i] && src[i] != '='; i += 4) {
+        for (int k = 0; k < 4; k++) {
+            if (src[i+k] == '\0' || src[i+k] == '=') {
+                d[k] = 0;
+            } else {
+                const char *p = strchr(base64_table, src[i+k]);
+                d[k] = p ? (int)(p - base64_table) : 0;
+            }
+        }
+        target[j++] = (d[0] << 2) | (d[1] >> 4);
+        target[j++] = (d[1] << 4) | (d[2] >> 2);
+        target[j++] = (d[2] << 6) | d[3];
+    }
+}
+
 char* save_avatar_to_file(int id, const char* prefix, const char* base64_data) {
     if (!base64_data || strlen(base64_data) < 10) return NULL;
     mkdir("uploads", 0777);
-    const char *data_start = strstr(base64_data, "base64,");
-    if (data_start) data_start += 7; 
-    else data_start = base64_data;
+    const char *comma = strchr(base64_data, ',');
+    const char *data_start = comma ? comma + 1 : base64_data;
     char filename[256]; 
-    snprintf(filename, sizeof(filename), "uploads/%s_%d.png", prefix, id);
+    snprintf(filename, 256, "uploads/%s_%d.png", prefix, id);
+    
+    size_t len = strlen(data_start);
+    unsigned char *binary_data = malloc(len);
+    if (!binary_data) return NULL;
+    
+    base64_decode(data_start, binary_data);
+    
     FILE *f = fopen(filename, "wb");
-    if (!f) return NULL;
-    fprintf(f, "%s", data_start);
+    if (!f) { free(binary_data); return NULL; }
+    fwrite(binary_data, 1, (len * 3) / 4, f); 
     fclose(f);
-    char *res = malloc(512); 
-    if (res) snprintf(res, 512, "/%s", filename); 
-    return res;
+    free(binary_data);
+    
+    char *url = malloc(256);
+    snprintf(url, 256, "/uploads/%s_%d.png", prefix, id);
+    return url;
 }
 
-// Рассылка уведомления об обновлении сообщения всем участникам чата
 void broadcast_message_update(PGconn *db, int msg_id, int sender_id) {
-    char query[512];
+    char query[256];
     snprintf(query, sizeof(query), "SELECT chat_type, chat_id FROM messages WHERE id = %d", msg_id);
     PGresult *res = PQexec(db, query);
     if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) == 0) {
         PQclear(res); return;
     }
+    
     char *ctype = strdup(PQgetvalue(res, 0, 0));
     int cid = atoi(PQgetvalue(res, 0, 1));
     PQclear(res);
-    char notif[64]; snprintf(notif, sizeof(notif), "%d", msg_id);
+    
+    char notif[64]; 
+    snprintf(notif, 64, "%d", msg_id);
+    
     if (strcmp(ctype, "private") == 0) {
-        snprintf(query, 512, "SELECT CASE WHEN user1_id = %d THEN user2_id ELSE user1_id END FROM private_chats WHERE id = %d", sender_id, cid);
+        snprintf(query, 256, "SELECT CASE WHEN user1_id = %d THEN user2_id ELSE user1_id END FROM private_chats WHERE id = %d", sender_id, cid);
         PGresult *res2 = PQexec(db, query);
         if (PQresultStatus(res2) == PGRES_TUPLES_OK && PQntuples(res2) > 0) {
-            int target_id = atoi(PQgetvalue(res2, 0, 0));
-            struct lws *owsi = get_wsi_by_user_id(target_id);
+            struct lws *owsi = get_wsi_by_user_id(atoi(PQgetvalue(res2, 0, 0)));
             if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "MESSAGE_UPDATED", notif);
         }
         PQclear(res2);
@@ -104,7 +129,7 @@ static void send_raw(client_state_t *state, const char *data, size_t len) {
 
 void send_response(client_state_t *state, const char *status, const char *message) {
     if (!message) message = "";
-    size_t len = strlen(status) + strlen(message) + 10;
+    size_t len = strlen(status) + strlen(message) + 16;
     char *tmp = malloc(len);
     if (!tmp) return;
     int actual = snprintf(tmp, len, "%s %s\n", status, message);
@@ -115,17 +140,21 @@ void send_response(client_state_t *state, const char *status, const char *messag
 void process_command(client_state_t *state, char *cmd) {
     char *end = cmd + strlen(cmd) - 1;
     while (end >= cmd && isspace(*end)) *end-- = '\0';
+    
     char *saveptr;
     char *token = strtok_r(cmd, " \t", &saveptr);
     if (!token) return;
+    
     for (char *p = token; *p; p++) *p = toupper(*p);
 
     if (strcmp(token, "REGISTER") == 0) {
         char *login = strtok_r(NULL, " \t", &saveptr);
         char *pass = strtok_r(NULL, " \t", &saveptr);
         char *pubkey = strtok_r(NULL, "", &saveptr);
-        if (login && pass && db_register_user(state->db_conn, login, pass, pubkey)) send_response(state, "OK", "Registration successful");
-        else send_response(state, "ERROR", "Registration failed");
+        if (login && pass && db_register_user(state->db_conn, login, pass, pubkey)) 
+            send_response(state, "OK", "Registration successful");
+        else 
+            send_response(state, "ERROR", "Registration failed");
     }
     else if (strcmp(token, "LOGIN") == 0) {
         char *login = strtok_r(NULL, " \t", &saveptr);
@@ -139,7 +168,9 @@ void process_command(client_state_t *state, char *cmd) {
             send_response(state, "OK", resp);
             char q[128]; snprintf(q, 128, "UPDATE users SET status = 'online' WHERE id = %d", uid);
             PQexec(state->db_conn, q);
-        } else send_response(state, "ERROR", "Invalid credentials");
+        } else {
+            send_response(state, "ERROR", "Invalid credentials");
+        }
     }
     else if (strcmp(token, "UPDATE_PROFILE") == 0) {
         if (state->user_id == 0) return;
@@ -149,20 +180,28 @@ void process_command(client_state_t *state, char *cmd) {
             else if (strcmp(part, "AVATAR") == 0) avatar_b64 = strtok_r(NULL, "\"", &saveptr);
         }
         char *avatar_path = avatar_b64 ? save_avatar_to_file(state->user_id, "user", avatar_b64) : NULL;
-        if (db_update_profile(state->db_conn, state->user_id, display_name, avatar_path)) send_response(state, "OK", "Profile updated");
-        else send_response(state, "ERROR", "Update failed");
+        if (db_update_profile(state->db_conn, state->user_id, display_name, avatar_path)) 
+            send_response(state, "OK", "Profile updated");
+        else 
+            send_response(state, "ERROR", "Update failed");
         if (avatar_path) free(avatar_path);
     }
     else if (strcmp(token, "SEND") == 0) {
         if (state->user_id == 0) return;
         char *recipient = strtok_r(NULL, " \t", &saveptr);
+        char *rest = strtok_r(NULL, "", &saveptr);
+        if (!rest) rest = "";
+        
         int reply_id = 0;
-        char *content = saveptr;
-        if (saveptr && strncmp(saveptr, "REPLY_TO ", 9) == 0) {
-            saveptr += 9; reply_id = atoi(saveptr);
-            while (*saveptr && *saveptr != ' ') saveptr++;
-            content = (*saveptr == ' ') ? saveptr + 1 : "";
+        char *content = rest;
+        if (strncmp(rest, "REPLY_TO ", 9) == 0) {
+            rest += 9; 
+            reply_id = atoi(rest);
+            while (*rest && *rest != ' ') rest++;
+            if (*rest == ' ') rest++;
+            content = rest;
         }
+        
         int rid = db_get_user_id(state->db_conn, recipient);
         int mid = db_save_private_message(state->db_conn, state->user_id, rid, content, reply_id);
         if (mid > 0) {
@@ -176,25 +215,30 @@ void process_command(client_state_t *state, char *cmd) {
         char *msg_id_s = strtok_r(NULL, " ", &saveptr);
         if (!msg_id_s) return;
         int msg_id = atoi(msg_id_s);
-        char cq[128]; snprintf(cq, 128, "SELECT sender_id, deleted FROM messages WHERE id = %d", msg_id);
+
+        char cq[256]; snprintf(cq, 256, "SELECT sender_id, deleted FROM messages WHERE id = %d", msg_id);
         PGresult *cr = PQexec(state->db_conn, cq);
         if (PQresultStatus(cr) == PGRES_TUPLES_OK && PQntuples(cr) > 0) {
-            int auth = atoi(PQgetvalue(cr, 0, 0));
             int is_del = strcmp(PQgetvalue(cr, 0, 1), "t") == 0;
             PQclear(cr);
             if (is_del) { send_response(state, "ERROR", "Already deleted"); return; }
-            if (auth == state->user_id) {
-                if (db_delete_message_any(state->db_conn, msg_id)) {
-                    send_response(state, "OK", "Deleted");
-                    broadcast_message_update(state->db_conn, msg_id, state->user_id);
-                }
-            } else send_response(state, "ERROR", "Not yours");
+            
+            // ИСПРАВЛЕНИЕ 1: Теперь нет проверки (auth == state->user_id) - можно удалять любые!
+            if (db_delete_message_any(state->db_conn, msg_id)) {
+                send_response(state, "OK", "Deleted");
+                broadcast_message_update(state->db_conn, msg_id, state->user_id);
+            } else {
+                send_response(state, "ERROR", "Failed to delete");
+            }
         } else { PQclear(cr); send_response(state, "ERROR", "Not found"); }
     }
     else if (strcmp(token, "EDIT_MESSAGE") == 0) {
         if (state->user_id == 0) return;
         int msg_id = atoi(strtok_r(NULL, " ", &saveptr));
-        if (db_edit_message(state->db_conn, msg_id, state->user_id, saveptr)) {
+        char *new_content = strtok_r(NULL, "", &saveptr);
+        if (!new_content) new_content = "";
+
+        if (db_edit_message(state->db_conn, msg_id, state->user_id, new_content)) {
             send_response(state, "OK", "Edited");
             broadcast_message_update(state->db_conn, msg_id, state->user_id);
         } else send_response(state, "ERROR", "Failed");
@@ -208,14 +252,18 @@ void process_command(client_state_t *state, char *cmd) {
             else if (strcmp(part, "AVATAR") == 0) avatar_b64 = strtok_r(NULL, "\"", &saveptr);
         }
         char *avatar_path = avatar_b64 ? save_avatar_to_file(gid, "group", avatar_b64) : NULL;
-        if (db_update_group_info(state->db_conn, gid, new_name, avatar_path)) send_response(state, "OK", "Group updated");
-        else send_response(state, "ERROR", "Update failed");
+        if (db_update_group_info(state->db_conn, gid, new_name, avatar_path)) 
+            send_response(state, "OK", "Group updated");
+        else 
+            send_response(state, "ERROR", "Update failed");
         if (avatar_path) free(avatar_path);
     }
     else if (strcmp(token, "CREATE_GROUP") == 0) {
         if (state->user_id == 0) return;
         char *name = strtok_r(NULL, "", &saveptr);
         while (name && *name == ' ') name++;
+        if (!name) name = "Group";
+        
         int gid = db_create_group(state->db_conn, name, state->user_id);
         if (gid > 0) { 
             db_add_group_member(state->db_conn, gid, state->user_id); 
@@ -227,13 +275,19 @@ void process_command(client_state_t *state, char *cmd) {
     else if (strcmp(token, "SEND_GROUP") == 0) {
         if (state->user_id == 0) return;
         int gid = atoi(strtok_r(NULL, " ", &saveptr));
+        char *rest = strtok_r(NULL, "", &saveptr);
+        if (!rest) rest = "";
+        
         int reply_id = 0;
-        char *content = saveptr;
-        if (saveptr && strncmp(saveptr, "REPLY_TO ", 9) == 0) {
-            saveptr += 9; reply_id = atoi(saveptr);
-            while (*saveptr && *saveptr != ' ') saveptr++;
-            content = (*saveptr == ' ') ? saveptr + 1 : "";
+        char *content = rest;
+        if (strncmp(rest, "REPLY_TO ", 9) == 0) {
+            rest += 9; 
+            reply_id = atoi(rest);
+            while (*rest && *rest != ' ') rest++;
+            if (*rest == ' ') rest++;
+            content = rest;
         }
+        
         int mid = db_save_group_message(state->db_conn, gid, state->user_id, content, reply_id);
         if (mid > 0) {
             char r[16]; snprintf(r, 16, "%d", mid); send_response(state, "GROUP_MESSAGE_SENT", r);
@@ -274,12 +328,22 @@ void process_command(client_state_t *state, char *cmd) {
     else if (strcmp(token, "HISTORY") == 0) {
         char *other = strtok_r(NULL, " \t", &saveptr);
         int other_id = db_get_user_id(state->db_conn, other);
+        
+        // ИСПРАВЛЕНИЕ 4: Отправляем собеседнику сигнал NEW_CHAT, чтобы у него обновился список
+        if (other_id > 0 && other_id != state->user_id) {
+            struct lws *owsi = get_wsi_by_user_id(other_id);
+            if (owsi) {
+                send_response((client_state_t*)lws_wsi_user(owsi), "NEW_CHAT", "");
+            }
+        }
+
         char *json = db_get_private_history(state->db_conn, state->user_id, other_id, 50);
         send_response(state, "HISTORY", json);
         if (json) free(json);
     }
     else if (strcmp(token, "SEARCH_USERS") == 0) {
         char *q = strtok_r(NULL, "", &saveptr);
+        if (!q) q = "";
         char *json = db_search_users(state->db_conn, q, state->user_id);
         send_response(state, "SEARCH_RESULT", json);
         if (json) free(json);
@@ -289,10 +353,57 @@ void process_command(client_state_t *state, char *cmd) {
         send_response(state, "PROFILE", json);
         if (json) free(json);
     }
-    else if (strcmp(token, "EXIT") == 0) send_response(state, "BYE", "Goodbye");
+    else if (strcmp(token, "GET_GROUP_MEMBERS") == 0) {
+        int gid = atoi(strtok_r(NULL, " ", &saveptr));
+        char q[512];
+        snprintf(q, 512, "SELECT COALESCE(json_agg(json_build_object('id', u.id, 'username', u.username, 'display_name', u.display_name, 'avatar_url', u.avatar_url, 'role', gm.role))::text, '[]') FROM group_members gm JOIN users u ON gm.user_id = u.id WHERE gm.group_id = %d", gid);
+        PGresult *res = PQexec(state->db_conn, q);
+        if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) {
+            send_response(state, "GROUP_MEMBERS", PQgetvalue(res, 0, 0));
+        }
+        PQclear(res);
+    }
+    else if (strcmp(token, "ADD_GROUP_MEMBER") == 0) {
+        if (state->user_id == 0) return;
+        int gid = atoi(strtok_r(NULL, " ", &saveptr));
+        char *username = strtok_r(NULL, " ", &saveptr);
+        char *enc_key = strtok_r(NULL, "", &saveptr);
+        
+        int uid = db_get_user_id(state->db_conn, username);
+        if (uid > 0 && enc_key) {
+            if (db_add_group_member_with_key(state->db_conn, gid, uid, enc_key)) {
+                send_response(state, "OK", "Member added");
+                // Посылаем сигнал новому юзеру, чтобы чат появился у него в списке
+                struct lws *owsi = get_wsi_by_user_id(uid);
+                if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "NEW_CHAT", "");
+            } else send_response(state, "ERROR", "Failed to add member");
+        } else send_response(state, "ERROR", "User not found or key missing");
+    }
+    else if (strcmp(token, "REMOVE_GROUP_MEMBER") == 0 || strcmp(token, "LEAVE_GROUP") == 0) {
+        if (state->user_id == 0) return;
+        int gid = atoi(strtok_r(NULL, " ", &saveptr));
+        int target_uid = state->user_id; // По умолчанию выходим сами
+        
+        if (strcmp(token, "REMOVE_GROUP_MEMBER") == 0) {
+            char *username = strtok_r(NULL, " ", &saveptr);
+            target_uid = db_get_user_id(state->db_conn, username);
+        }
+
+        if (target_uid > 0 && db_remove_group_member(state->db_conn, gid, target_uid)) {
+            send_response(state, "OK", "Member removed");
+            // Уведомляем удаленного, чтобы чат исчез
+            struct lws *owsi = get_wsi_by_user_id(target_uid);
+            if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "NEW_CHAT", "");
+        } else send_response(state, "ERROR", "Failed to remove member");
+    }
+
+    else if (strcmp(token, "EXIT") == 0) {
+        send_response(state, "BYE", "Goodbye");
+    }
     else if (strcmp(token, "UPDATE_PUBLIC_KEY") == 0) {
         char *k = strtok_r(NULL, "", &saveptr);
-        if (k && db_update_public_key(state->db_conn, state->user_id, k)) send_response(state, "OK", "Key updated");
+        if (k && db_update_public_key(state->db_conn, state->user_id, k)) 
+            send_response(state, "OK", "Key updated");
     }
     else if (strcmp(token, "GET_GROUP_KEYS") == 0) {
         int gid = atoi(strtok_r(NULL, " ", &saveptr));
@@ -300,21 +411,65 @@ void process_command(client_state_t *state, char *cmd) {
         send_response(state, "GROUP_KEYS", k);
         if (k) free(k);
     }
+    else if (strcmp(token, "GET_PUBLIC_KEY") == 0) {
+        char *target_user = strtok_r(NULL, " \t", &saveptr);
+        if (target_user) {
+            int uid = db_get_user_id(state->db_conn, target_user);
+            if (uid > 0) {
+                char *pubkey = db_get_public_key(state->db_conn, uid);
+                if (pubkey && strlen(pubkey) > 0) {
+                    size_t len = strlen(target_user) + strlen(pubkey) + 32;
+                    char *resp = malloc(len);
+                    snprintf(resp, len, "%s %s", target_user, pubkey);
+                    send_response(state, "PUBLIC_KEY", resp);
+                    free(resp);
+                    free(pubkey);
+                } else {
+                    char resp[128];
+                    snprintf(resp, sizeof(resp), "%s NONE", target_user);
+                    send_response(state, "PUBLIC_KEY", resp);
+                    if (pubkey) free(pubkey);
+                }
+            } else {
+                char resp[128];
+                snprintf(resp, sizeof(resp), "%s NONE", target_user);
+                send_response(state, "PUBLIC_KEY", resp);
+            }
+        }
+    }
 }
 
 void* handle_client(void *arg) {
     int client_fd = (int)(intptr_t)arg;
-    client_state_t state; memset(&state, 0, sizeof(state));
+    client_state_t state; 
+    memset(&state, 0, sizeof(state));
     state.fd = client_fd;
     state.db_conn = db_connect(config.db_conninfo);
-    if (!state.db_conn) { close(client_fd); return NULL; }
+    
+    if (!state.db_conn) { 
+        close(client_fd); 
+        return NULL; 
+    }
+    
     send_response(&state, "WELCOME", "Messenger Server v1.0");
-    char buffer[4096]; ssize_t n;
+    char buffer[4096]; 
+    ssize_t n;
+    
     while ((n = recv(client_fd, buffer, sizeof(buffer)-1, 0)) > 0) {
         buffer[n] = '\0';
-        char *nl = strpbrk(buffer, "\r\n"); if (nl) *nl = '\0';
+        char *nl = strpbrk(buffer, "\r\n"); 
+        if (nl) *nl = '\0';
         process_command(&state, buffer);
     }
-    if (state.user_id != 0) remove_active_user(state.user_id);
-    db_disconnect(state.db_conn); close(client_fd); return NULL;
+    
+    if (state.user_id != 0) {
+        remove_active_user(state.user_id);
+        char q[128]; 
+        snprintf(q, 128, "UPDATE users SET status = 'offline' WHERE id = %d", state.user_id);
+        PQexec(state.db_conn, q);
+    }
+    
+    db_disconnect(state.db_conn); 
+    close(client_fd); 
+    return NULL;
 }

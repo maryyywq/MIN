@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { parseServerMessage } from '../utils/parser';
 
-type MessageHandler = (payload: string, multiline?: string) => void;
+export type MessageHandler = (payload: string, multiline?: string) => void;
 
 export function useWebSocket(url: string) {
   const [isConnected, setIsConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
-  const handlersRef = useRef<Map<string, MessageHandler>>(new Map());
+  // Используем Set, чтобы хранить НЕСКОЛЬКО обработчиков для одного статуса
+  const handlersRef = useRef<Map<string, Set<MessageHandler>>>(new Map());
   const bufferRef = useRef<string>(''); 
 
   useEffect(() => {
@@ -23,13 +24,8 @@ export function useWebSocket(url: string) {
     ws.onerror = (err) => console.error('WebSocket error', err);
 
     ws.onmessage = (event) => {
-      // Накапливаем данные
       bufferRef.current += event.data;
-      
-      // Ищем концы строк
       let lines = bufferRef.current.split('\n');
-      
-      // Оставляем последний (неполный) кусок в буфере
       bufferRef.current = lines.pop() || '';
 
       for (const line of lines) {
@@ -38,10 +34,11 @@ export function useWebSocket(url: string) {
 
         console.log('📨 Received Line:', trimmed);
         const parsed = parseServerMessage(trimmed);
-        const handler = handlersRef.current.get(parsed.status);
         
-        if (handler) {
-          handler(parsed.payload, parsed.multiline);
+        const handlers = handlersRef.current.get(parsed.status);
+        if (handlers) {
+          // Вызываем ВСЕ зарегистрированные функции для этого статуса
+          handlers.forEach(handler => handler(parsed.payload, parsed.multiline));
         }
       }
     };
@@ -56,11 +53,24 @@ export function useWebSocket(url: string) {
   };
 
   const addHandler = (status: string, handler: MessageHandler) => {
-    handlersRef.current.set(status, handler);
+    if (!handlersRef.current.has(status)) {
+      handlersRef.current.set(status, new Set());
+    }
+    handlersRef.current.get(status)!.add(handler);
   };
 
-  const removeHandler = (status: string) => {
-    handlersRef.current.delete(status);
+  const removeHandler = (status: string, handler?: MessageHandler) => {
+    const handlers = handlersRef.current.get(status);
+    if (!handlers) return;
+    
+    if (handler) {
+      handlers.delete(handler);
+      if (handlers.size === 0) {
+        handlersRef.current.delete(status);
+      }
+    } else {
+      handlersRef.current.delete(status); // Очистка всего (если не указали конкретный)
+    }
   };
 
   return { isConnected, send, addHandler, removeHandler };

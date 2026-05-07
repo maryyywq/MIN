@@ -11,9 +11,10 @@ interface MessageInputProps {
   editMsg?: Message | null;
   replyMsg?: Message | null;
   onCancelEdit?: () => void;
+  onReplyClick?: () => void; // <--- Добавили пропс для клика по превью
 }
 
-export const MessageInput: React.FC<MessageInputProps> = ({ onSend, disabled, editMsg, replyMsg, onCancelEdit }) => {
+export const MessageInput: React.FC<MessageInputProps> = ({ onSend, disabled, editMsg, replyMsg, onCancelEdit, onReplyClick }) => {
   const [text, setText] = useState('');
   const { t } = useLanguage();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -38,12 +39,25 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSend, disabled, ed
     <div className="border-t p-4 flex flex-col gap-2">
       {/* ПРЕВЬЮ ОТВЕТА ИЛИ РЕДАКТИРОВАНИЯ */}
       {(editMsg || replyMsg) && (
-        <div className="bg-muted p-2 rounded-md flex justify-between items-center border-l-4 border-primary">
-          <div className="text-xs truncate mr-2">
+        <div 
+          className="bg-muted p-2 rounded-md flex justify-between items-center border-l-4 border-primary cursor-pointer hover:bg-muted/80 transition-colors"
+          onClick={onReplyClick} // <--- Добавили обработчик клика
+        >
+          <div className="text-xs truncate mr-2 flex-1">
             <p className="font-bold">{editMsg ? t('chat.edit') : t('chat.replyingTo')}</p>
             <p className="opacity-70 truncate">{(editMsg || replyMsg)?.content}</p>
           </div>
-          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={onCancelEdit}><X className="h-4 w-4" /></Button>
+          <Button 
+            variant="ghost" 
+            size="icon" 
+            className="h-6 w-6 shrink-0" 
+            onClick={(e) => { 
+              e.stopPropagation(); // <--- Чтобы при клике на крестик не происходил скролл к сообщению
+              if (onCancelEdit) onCancelEdit(); 
+            }}
+          >
+            <X className="h-4 w-4" />
+          </Button>
         </div>
       )}
 

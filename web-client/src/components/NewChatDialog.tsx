@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/card';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Search, X } from 'lucide-react';
-import { debounce } from '@/lib/utils';
+import { debounce, getServerUrl } from '@/lib/utils';
 
 interface User {
   id: number;
@@ -44,11 +44,9 @@ export const NewChatDialog: React.FC<NewChatDialogProps> = ({ isOpen, onClose, o
   );
 
   useEffect(() => {
-    // ФИКС: Регистрируем обработчик ТОЛЬКО если диалог открыт
     if (!isOpen) return;
 
     const handleSearchResult = (payload: string) => {
-      console.log('🔍 NewChatDialog received search result');
       setLoading(false);
       if (payload && payload.startsWith('[')) {
         try {
@@ -62,9 +60,8 @@ export const NewChatDialog: React.FC<NewChatDialogProps> = ({ isOpen, onClose, o
 
     on('SEARCH_RESULT', handleSearchResult);
     
-    // При закрытии обязательно чистим за собой
     return () => {
-      off('SEARCH_RESULT');
+      off('SEARCH_RESULT', handleSearchResult); 
     };
   }, [isOpen, on, off]);
 
@@ -131,7 +128,7 @@ export const NewChatDialog: React.FC<NewChatDialogProps> = ({ isOpen, onClose, o
                     <div className="flex items-center gap-2">
                       <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center overflow-hidden shrink-0">
                         {user.avatar_url ? (
-                          <img src={user.avatar_url} alt="" className="w-full h-full object-cover" />
+                          <img src={getServerUrl(user.avatar_url)} alt="" className="w-full h-full object-cover" />
                         ) : (
                           <span className="text-sm font-medium text-primary">
                             {user.username[0].toUpperCase()}

@@ -1,5 +1,5 @@
 // =====================================================
-// ws_server.c - WebSocket сервер на libwebsockets
+// ws_server.c - WebSocket + HTTP сервер (С ПОДДЕРЖКОЙ SSL)
 // =====================================================
 
 #include <stdio.h>
@@ -17,7 +17,6 @@
 extern server_config_t config;
 extern volatile bool server_running;
 
-// ---------- Управление активными пользователями ----------
 #define MAX_ACTIVE_USERS 256
 
 typedef struct {
@@ -39,7 +38,7 @@ void add_active_user(int user_id, struct lws *wsi) {
     pthread_mutex_lock(&active_mutex);
     for (int i = 0; i < active_count; i++) {
         if (active_users[i].user_id == user_id) {
-            active_users[i].wsi = wsi; // Обновляем wsi для существующего юзера
+            active_users[i].wsi = wsi;
             pthread_mutex_unlock(&active_mutex);
             return;
         }
@@ -48,9 +47,7 @@ void add_active_user(int user_id, struct lws *wsi) {
         active_users[active_count].user_id = user_id;
         active_users[active_count].wsi = wsi;
         active_count++;
-        logger_write("User %d is now online", user_id);
-    } else {
-        logger_write("Too many active users, cannot add %d", user_id);
+        logger_write("User %d is now online via WebSocket", user_id);
     }
     pthread_mutex_unlock(&active_mutex);
 }
@@ -63,7 +60,7 @@ void remove_active_user(int user_id) {
                 active_users[j] = active_users[j + 1];
             }
             active_count--;
-            logger_write("User %d is now offline", user_id);
+            logger_write("User %d is now offline from WebSocket", user_id);
             break;
         }
     }
@@ -83,16 +80,14 @@ struct lws* get_wsi_by_user_id(int user_id) {
     return NULL;
 }
 
-void send_to_user(int user_id, const char *data, size_t len) {
-    struct lws *wsi = get_wsi_by_user_id(user_id);
-    if (!wsi) return;
-    unsigned char *buf = malloc(LWS_PRE + len);
-    if (!buf) return;
-    memcpy(buf + LWS_PRE, data, len);
-    lws_write(wsi, buf + LWS_PRE, len, LWS_WRITE_TEXT);
-    free(buf);
-}
-// -------------------------------------------------------
+static const struct lws_http_mount mount = {
+    .mount_next = NULL,
+    .mountpoint = "/uploads",
+    .origin = "./uploads",
+    .def = NULL,
+    .mountpoint_len = 8,
+    .origin_protocol = LWSMPRO_FILE,
+};
 
 static void ensure_buffer_capacity(client_state_t *state, size_t required) {
     if (state->ws_buffer_capacity >= required) return;
@@ -106,7 +101,6 @@ static void ensure_buffer_capacity(client_state_t *state, size_t required) {
 
 static void append_to_buffer(client_state_t *state, const void *data, size_t len) {
     ensure_buffer_capacity(state, state->ws_buffer_len + len + 1);
-    if (state->ws_buffer_capacity < state->ws_buffer_len + len + 1) return;
     memcpy(state->ws_buffer + state->ws_buffer_len, data, len);
     state->ws_buffer_len += len;
     state->ws_buffer[state->ws_buffer_len] = '\0';
@@ -114,43 +108,45 @@ static void append_to_buffer(client_state_t *state, const void *data, size_t len
 
 static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
                        void *user, void *in, size_t len) {
-    (void)user;
-    client_state_t *state = (client_state_t *)lws_wsi_user(wsi);
+    
+    client_state_t *state = (client_state_t *)user;
 
     switch (reason) {
         case LWS_CALLBACK_ESTABLISHED:
-            state = calloc(1, sizeof(client_state_t));
-            if (!state) return -1;
+            memset(state, 0, sizeof(client_state_t));
             state->fd = -1;
             state->wsi = wsi;
             state->db_conn = db_connect(config.db_conninfo);
-            if (!state->db_conn) { free(state); return -1; }
-            lws_set_wsi_user(wsi, state);
+            
+            if (!state->db_conn) return -1; 
+            
             logger_write("WebSocket client connected");
-            send_response(state, "WELCOME", "Messenger Server v1.0 (WebSocket)");
+            send_response(state, "WELCOME", "Messenger Server v1.0");
             break;
 
         case LWS_CALLBACK_RECEIVE:
             if (!state || !in || len == 0) break;
             append_to_buffer(state, in, len);
+            
             char *start = state->ws_buffer;
             char *newline;
             while ((newline = strchr(start, '\n')) != NULL) {
                 *newline = '\0';
-                char *cmd = strdup(start);
-                if (cmd) {
-                    char *cr = strchr(cmd, '\r'); if (cr) *cr = '\0';
-                    process_command(state, cmd);
-                    free(cmd);
-                }
+                process_command(state, start);
                 start = newline + 1;
             }
-            size_t remaining = state->ws_buffer_len - (start - state->ws_buffer);
-            if (remaining > 0) {
-                memmove(state->ws_buffer, start, remaining);
-                state->ws_buffer_len = remaining;
-                state->ws_buffer[remaining] = '\0';
-            } else { state->ws_buffer_len = 0; state->ws_buffer[0] = '\0'; }
+
+            size_t processed = start - state->ws_buffer;
+            if (processed > 0) {
+                size_t remaining = state->ws_buffer_len - processed;
+                if (remaining > 0) {
+                    memmove(state->ws_buffer, start, remaining);
+                    state->ws_buffer_len = remaining;
+                } else {
+                    state->ws_buffer_len = 0;
+                }
+                state->ws_buffer[state->ws_buffer_len] = '\0';
+            }
             break;
 
         case LWS_CALLBACK_CLOSED:
@@ -158,12 +154,18 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
                 logger_write("WebSocket client disconnected");
                 if (state->user_id != 0) {
                     remove_active_user(state->user_id);
-                    char query[128]; snprintf(query, 128, "UPDATE users SET status = 'offline' WHERE id = %d", state->user_id);
-                    PQexec(state->db_conn, query);
+                    char q[128]; 
+                    snprintf(q, 128, "UPDATE users SET status = 'offline' WHERE id = %d", state->user_id);
+                    if (state->db_conn) PQexec(state->db_conn, q);
                 }
-                db_disconnect(state->db_conn);
-                free(state->ws_buffer);
-                free(state);
+                if (state->db_conn) {
+                    db_disconnect(state->db_conn);
+                    state->db_conn = NULL;
+                }
+                if (state->ws_buffer) {
+                    free(state->ws_buffer);
+                    state->ws_buffer = NULL;
+                }
             }
             break;
 
@@ -174,15 +176,18 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
 
 static struct lws_protocols protocols[] = {
     {
-        .name = "messenger-protocol",
-        .callback = callback_ws,
-        .per_session_data_size = sizeof(client_state_t),
-        .rx_buffer_size = 4 * 1024 * 1024,
-        .id = 0,
-        .user = NULL,
-        .tx_packet_size = 0 // ФИКС: Явно инициализируем поле, на которое ругался компилятор
+        "messenger-protocol",
+        callback_ws,
+        sizeof(client_state_t),
+        4 * 1024 * 1024,
+        0, NULL, 0
     },
-    { NULL, NULL, 0, 0, 0, NULL, 0 } // ФИКС: Добавлен еще один ноль для терминатора
+    { 
+        "http", 
+        lws_callback_http_dummy, 
+        0, 0, 0, NULL, 0 
+    },
+    { NULL, NULL, 0, 0, 0, NULL, 0 }
 };
 
 void* ws_server_thread(void *arg) {
@@ -192,22 +197,27 @@ void* ws_server_thread(void *arg) {
     memset(&info, 0, sizeof(info));
     info.port = config.ws_port;
     info.protocols = protocols;
+    info.mounts = &mount;
     info.gid = -1;
     info.uid = -1;
-    info.max_http_header_data = 32768; // Лимит short unsigned int
+    info.max_http_header_data = 32768;
     info.pt_serv_buf_size = 4 * 1024 * 1024;
+
+    // ДОБАВЛЕНО: Включаем SSL/TLS шифрование (WSS)
+    info.options |= LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+    info.ssl_cert_filepath = "cert.pem";
+    info.ssl_private_key_filepath = "key.pem";
 
     struct lws_context *context = lws_create_context(&info);
     if (!context) {
-        logger_write("Failed to create WebSocket context");
+        logger_write("Failed to create LWS context. Check if cert.pem and key.pem exist!");
         return NULL;
     }
 
-    logger_write("WebSocket server started on port %d", config.ws_port);
+    logger_write("Secure WebSocket (WSS) server started on port %d", config.ws_port);
     while (server_running) {
         lws_service(context, 50);
     }
     lws_context_destroy(context);
-    logger_write("WebSocket server stopped");
     return NULL;
 }

@@ -86,6 +86,10 @@ class E2EEService {
     this.privateKey = null;
     this.publicKey = null;
   }
+
+  public getPrivateKey(): string | null {
+    return this.privateKey;
+  }
 }
 
 export const e2ee = E2EEService.getInstance();

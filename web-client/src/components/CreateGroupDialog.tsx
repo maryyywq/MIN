@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/card';
 import { motion } from 'framer-motion';
 import { X, Plus, Check, Search } from 'lucide-react';
-import { debounce } from '@/lib/utils';
+import { debounce, getServerUrl } from '@/lib/utils';
 import toast from 'react-hot-toast';
 import sodium from 'libsodium-wrappers';
 
@@ -50,8 +50,6 @@ export const CreateGroupDialog: React.FC<CreateGroupDialogProps> = ({ isOpen, on
   );
 
   useEffect(() => {
-    // ФИКС: Регистрируем обработчик ТОЛЬКО если диалог открытия
-    // Это предотвращает конфликт с диалогом личного чата
     if (!isOpen) return;
 
     const handleSearchResult = (payload: string) => {
@@ -104,34 +102,32 @@ export const CreateGroupDialog: React.FC<CreateGroupDialogProps> = ({ isOpen, on
     
     setCreating(true);
     try {
-      // 1. Создаём группу на сервере
       const groupId = await new Promise<number>((resolve, reject) => {
         const handler = (payload: string) => {
           const gid = parseInt(payload);
-          if (!isNaN(gid)) resolve(gid);
-          else reject(new Error(payload));
+          if (!isNaN(gid)) {
+            off('OK', handler); // Сразу удаляем этот конкретный обработчик!
+            resolve(gid);
+          }
         };
         on('OK', handler);
         send(`CREATE_GROUP ${groupName}`);
         setTimeout(() => {
-          off('OK', handler);
+          off('OK', handler); // Удаляем по таймауту
           reject(new Error('Timeout'));
         }, 5000);
       });
 
-      // 2. Генерируем ключ группы
       await sodium.ready;
       const keyBytes = sodium.crypto_secretbox_keygen();
       const keyBase64 = sodium.to_base64(keyBytes);
       saveGroupKeyLocally(groupId, keyBase64);
 
-      // 3. Отправляем зашифрованный ключ себе
       const pubKeyBytes = sodium.from_base64(publicKey);
       const encryptedSelf = sodium.crypto_box_seal(keyBytes, pubKeyBytes);
       const encKeySelfBase64 = sodium.to_base64(encryptedSelf);
       send(`INVITE_TO_GROUP ${groupId} ${user!.username} ${encKeySelfBase64}`);
 
-      // 4. Приглашаем остальных и шлем им ключи
       const usernames = selectedUsers.map(u => u.username);
       await createAndDistributeGroupKey(groupId, usernames);
 
@@ -184,7 +180,7 @@ export const CreateGroupDialog: React.FC<CreateGroupDialogProps> = ({ isOpen, on
                   >
                     <div className="flex items-center gap-2">
                         <div className="w-6 h-6 rounded-full bg-primary/10 flex items-center justify-center overflow-hidden">
-                            {u.avatar_url ? <img src={u.avatar_url} className="w-full h-full object-cover" /> : <span className="text-[10px]">{u.username[0].toUpperCase()}</span>}
+                            {u.avatar_url ? <img src={getServerUrl(u.avatar_url)} className="w-full h-full object-cover" /> : <span className="text-[10px]">{u.username[0].toUpperCase()}</span>}
                         </div>
                         <span className="text-sm">{u.display_name || u.username}</span>
                     </div>

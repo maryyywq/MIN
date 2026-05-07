@@ -19,6 +19,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { motion, AnimatePresence } from 'framer-motion';
 import { Globe, UserPlus, User, LogOut, Users } from 'lucide-react';
 import { e2ee } from '@/services/e2ee';
+import { getServerUrl } from '@/lib/utils';
 
 const LanguageSwitcher: React.FC = () => {
   const { language, setLanguage } = useLanguage();
@@ -45,7 +46,7 @@ const LanguageSwitcher: React.FC = () => {
 const AppContent: React.FC = () => {
   const { user, logout, isNewUser, clearNewUserFlag } = useAuth();
   const { isConnected, send, on, off } = useSocket();
-  const { t, language } = useLanguage();
+  const { t, language } = useLanguage(); 
   const { getGroupKey, decryptGroupMessage } = useGroupE2EE();
   const { getPublicKeyForUser } = useE2EE();
 
@@ -57,16 +58,40 @@ const AppContent: React.FC = () => {
   const [showProfile, setShowProfile] = useState(false);
   const [chatsRequested, setChatsRequested] = useState(false);
 
+  // --- Динамическое изменение заголовка вкладки ---
+  useEffect(() => {
+    if (!user) {
+      document.title = `${authMode === 'login' ? t('auth.login') : t('auth.register')} | ${t('appName')}`;
+    } else if (showProfile) {
+      document.title = `${t('profile.title')} | ${t('appName')}`;
+    } else if (selectedChat) {
+      const contact = contacts.find(c => c.username === selectedChat);
+      const name = contact?.name || 'Chat';
+      document.title = `${name} | ${t('appName')}`;
+    } else {
+      document.title = t('appName');
+    }
+  }, [user, authMode, showProfile, selectedChat, contacts, t]);
+
   useEffect(() => { if (!user) setChatsRequested(false); }, [user]);
 
-  const updateContactLastMessage = useCallback((username: string, newLastMessage?: { content: string; sentAt: string; deleted?: boolean }) => {
-    setContacts(prev => prev.map(c => c.username === username ? { ...c, lastMessage: newLastMessage } : c));
-  }, []);
+  useEffect(() => {
+    if (isConnected && user) {
+      send('GET_CHATS');
+    }
+  }, [language, isConnected, user, send]);
 
-  const handleProfileBack = () => {
-    setShowProfile(false);
-    clearNewUserFlag();
-  };
+  const updateContactLastMessage = useCallback((username: string, newLastMessage?: { content: string; sentAt: string; deleted?: boolean }) => {
+    setContacts(prev => {
+      const updated = prev.map(c => c.username === username ? { ...c, lastMessage: newLastMessage } : c);
+      // Сортируем при обновлении
+      return updated.sort((a, b) => {
+        const timeA = a.lastMessage?.sentAt ? new Date(a.lastMessage.sentAt).getTime() : 0;
+        const timeB = b.lastMessage?.sentAt ? new Date(b.lastMessage.sentAt).getTime() : 0;
+        return timeB - timeA;
+      });
+    });
+  }, []);
 
   const handleChats = useCallback(async (payload: string, multiline?: string) => {
     const jsonStr = (payload && payload.startsWith('[')) ? payload : (multiline || '');
@@ -112,33 +137,40 @@ const AppContent: React.FC = () => {
           id: c.id,
           name: c.chat_type === 'group' ? (c.other_display_name || c.name || 'Group') : (c.other_display_name || c.other_username || 'Chat'),
           username: c.chat_type === 'group' ? `g:${c.id}:${c.other_display_name || c.name || 'Group'}` : c.other_username,
-          avatar: c.other_avatar_url || c.avatar_url,
+          avatar: getServerUrl(c.other_avatar_url || c.avatar_url),
           status: c.other_status || 'offline',
+          lastSeen: c.other_last_seen,
           lastMessage: { content: lastContent, sentAt: c.last_sent_at },
           chatType: c.chat_type
         };
       }));
+
+      // Сортировка: новые сообщения сверху
+      processed.sort((a, b) => {
+        const timeA = a.lastMessage?.sentAt ? new Date(a.lastMessage.sentAt).getTime() : 0;
+        const timeB = b.lastMessage?.sentAt ? new Date(b.lastMessage.sentAt).getTime() : 0;
+        return timeB - timeA;
+      });
+
       setContacts(processed);
     } catch (e) {}
   }, [user, t, language, getGroupKey, decryptGroupMessage, getPublicKeyForUser]);
 
   useEffect(() => {
     on('CHATS', handleChats);
-    return () => off('CHATS');
+    return () => off('CHATS', handleChats);
   }, [on, off, handleChats]);
-
-  useEffect(() => {
-    if (isConnected && user) {
-      send('GET_CHATS');
-    }
-  }, [language, isConnected, user, send]);
 
   useEffect(() => {
     const handleEvents = () => send('GET_CHATS');
     on('NEW_CHAT', handleEvents);
     on('GROUP_INVITE', handleEvents);
     on('MESSAGE_UPDATED', handleEvents);
-    return () => { off('NEW_CHAT'); off('GROUP_INVITE'); off('MESSAGE_UPDATED'); };
+    return () => { 
+      off('NEW_CHAT', handleEvents); 
+      off('GROUP_INVITE', handleEvents); 
+      off('MESSAGE_UPDATED', handleEvents); 
+    };
   }, [on, off, send]);
 
   useEffect(() => {
@@ -153,6 +185,11 @@ const AppContent: React.FC = () => {
     if (contact) setSelectedChat(contact.username);
   };
 
+  const handleProfileBack = () => {
+    setShowProfile(false);
+    clearNewUserFlag();
+  };
+
   if (!isConnected) return <ConnectionError />;
 
   if (!user) {
@@ -163,12 +200,18 @@ const AppContent: React.FC = () => {
           {authMode === 'login' ? (
             <motion.div key="login" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }}>
               <LoginForm />
-              <button onClick={() => setAuthMode('register')} className="w-full text-center mt-4 text-sm text-primary hover:underline font-medium">{t('auth.noAccount')}</button>
+              <p className="text-center mt-6 text-sm text-muted-foreground">
+                {t('auth.noAccount')}{' '}
+                <button onClick={() => setAuthMode('register')} className="text-primary hover:underline font-medium">{t('auth.registerButton')}</button>
+              </p>
             </motion.div>
           ) : (
             <motion.div key="register" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }}>
               <RegisterForm />
-              <button onClick={() => setAuthMode('login')} className="w-full text-center mt-4 text-sm text-primary hover:underline font-medium">{t('auth.hasAccount')}</button>
+              <p className="text-center mt-6 text-sm text-muted-foreground">
+                {t('auth.hasAccount')}{' '}
+                <button onClick={() => setAuthMode('login')} className="text-primary hover:underline font-medium">{t('auth.loginButton')}</button>
+              </p>
             </motion.div>
           )}
         </AnimatePresence>
@@ -221,7 +264,7 @@ const AppContent: React.FC = () => {
           <div className="flex-1 flex items-center justify-center text-muted-foreground"><p>{t('chat.selectChat')}</p></div>
         )}
       </div>
-      <NewChatDialog isOpen={isNewChatOpen} onClose={() => setIsNewChatOpen(false)} onChatCreated={(u) => { setSelectedChat(u); send('GET_CHATS'); }} existingChats={contacts.map(c => c.username)} />
+      <NewChatDialog isOpen={isNewChatOpen} onClose={() => setIsNewChatOpen(false)} onChatCreated={(u) => { setSelectedChat(u); setTimeout(() => send('GET_CHATS'), 300); }} existingChats={contacts.map(c => c.username)} />
       <CreateGroupDialog isOpen={isCreateGroupOpen} onClose={() => setIsCreateGroupOpen(false)} onGroupCreated={(id, name) => { setSelectedChat(`g:${id}:${name}`); send('GET_CHATS'); }} />
       <Toaster />
     </div>
