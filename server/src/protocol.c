@@ -189,27 +189,44 @@ void process_command(client_state_t *state, char *cmd) {
             send_response(state, "ERROR", "User not found");
             return;
         }
-        int chat_id = db_get_private_chat_id(state->db_conn, state->user_id, other_id);
+        int chat_id = db_create_private_chat_if_not_exists(state->db_conn, state->user_id, other_id);
         if (chat_id == 0) {
-            char stmt[256];
-            snprintf(stmt, sizeof(stmt), "SELECT get_or_create_private_chat(%d, %d)", state->user_id, other_id);
-            PGresult *res = PQexec(state->db_conn, stmt);
-            if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) {
-                chat_id = atoi(PQgetvalue(res, 0, 0));
-            }
-            PQclear(res);
+            send_response(state, "ERROR", "Failed to create chat");
+            return;
         }
-        char response[64];
+
+        char response[32];
         snprintf(response, sizeof(response), "%d", chat_id);
         send_response(state, "CHAT_ID", response);
 
+        // Уведомить инициатора обновлённым списком чатов
+        char *initiator_chats = db_get_chats(state->db_conn, state->user_id);
+        if (initiator_chats) {
+            char *buf = malloc(strlen(initiator_chats) + 10);
+            sprintf(buf, "CHATS %s", initiator_chats);
+            send_raw(state, buf, strlen(buf));
+            send_raw(state, "\n", 1);
+            free(buf);
+            free(initiator_chats);
+        }
+
+        // Уведомить второго пользователя, если он онлайн
         struct lws *other_wsi = get_wsi_by_user_id(other_id);
         if (other_wsi) {
-            client_state_t *other_state = (client_state_t *)lws_wsi_user(other_wsi);
-            if (other_state) {
-                char notif[256];
-                snprintf(notif, sizeof(notif), "%s", state->login);
-                send_response(other_state, "NEW_CHAT", notif);
+            // Отправить ему новый чат
+            char notif[256];
+            snprintf(notif, sizeof(notif), "%s", state->login);
+            send_response((client_state_t*)lws_wsi_user(other_wsi), "NEW_CHAT", notif);
+            // Отправить обновлённый список чатов
+            PGconn *other_conn = ((client_state_t*)lws_wsi_user(other_wsi))->db_conn;
+            char *other_chats = db_get_chats(other_conn, other_id);
+            if (other_chats) {
+                char *buf = malloc(strlen(other_chats) + 10);
+                sprintf(buf, "CHATS %s", other_chats);
+                send_raw((client_state_t*)lws_wsi_user(other_wsi), buf, strlen(buf));
+                send_raw((client_state_t*)lws_wsi_user(other_wsi), "\n", 1);
+                free(buf);
+                free(other_chats);
             }
         }
     }
@@ -258,6 +275,43 @@ void process_command(client_state_t *state, char *cmd) {
             }
         } else {
             send_response(state, "ERROR", "Failed to save message");
+        }
+    }
+    // ---------- DELETE_MESSAGE ----------
+    else if (strcmp(token, "DELETE_MESSAGE") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *msg_id_str = strtok_r(NULL, " ", &saveptr);
+        if (!msg_id_str) {
+            send_response(state, "ERROR", "Usage: DELETE_MESSAGE <id>");
+            return;
+        }
+        int msg_id = atoi(msg_id_str);
+        if (db_delete_message(state->db_conn, msg_id, state->user_id)) {
+            send_response(state, "OK", "Message deleted");
+        } else {
+            send_response(state, "ERROR", "Could not delete message");
+        }
+    }
+    // ---------- EDIT_MESSAGE ----------
+    else if (strcmp(token, "EDIT_MESSAGE") == 0) {
+        if (state->user_id == 0) {
+            send_response(state, "ERROR", "Not logged in");
+            return;
+        }
+        char *msg_id_str = strtok_r(NULL, " ", &saveptr);
+        char *new_content = saveptr; // остаток строки после ID
+        if (!msg_id_str || !new_content || strlen(new_content) == 0) {
+            send_response(state, "ERROR", "Usage: EDIT_MESSAGE <id> <new_content>");
+            return;
+        }
+        int msg_id = atoi(msg_id_str);
+        if (db_edit_message(state->db_conn, msg_id, state->user_id, new_content)) {
+            send_response(state, "OK", "Message edited");
+        } else {
+            send_response(state, "ERROR", "Could not edit message");
         }
     }
     // ---------- HISTORY ----------

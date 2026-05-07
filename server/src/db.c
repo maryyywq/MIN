@@ -38,6 +38,18 @@ void db_disconnect(PGconn *conn) {
 }
 
 bool db_register_user(PGconn *conn, const char *login, const char *password, const char *public_key) {
+    // Проверяем, существует ли уже такой пользователь
+    const char *check_params[1] = {login};
+    PGresult *check_res = PQexecParams(conn,
+        "SELECT id FROM users WHERE username = $1",
+        1, NULL, check_params, NULL, NULL, 0);
+    
+    if (PQresultStatus(check_res) == PGRES_TUPLES_OK && PQntuples(check_res) > 0) {
+        PQclear(check_res);
+        return false; // пользователь уже существует
+    }
+    PQclear(check_res);
+
     char *hash = crypt_gensalt(BCRYPT_PREFIX, BCRYPT_COST, NULL, 0);
     if (!hash) {
         logger_write("crypt_gensalt failed: %s", strerror(errno));
@@ -49,7 +61,6 @@ bool db_register_user(PGconn *conn, const char *login, const char *password, con
         return false;
     }
 
-    // Начинаем транзакцию
     PQexec(conn, "BEGIN");
 
     const char *params[2] = {login, hashed_password};
@@ -67,7 +78,6 @@ bool db_register_user(PGconn *conn, const char *login, const char *password, con
     int user_id = atoi(PQgetvalue(res, 0, 0));
     PQclear(res);
 
-    // Сохраняем публичный ключ, если он передан
     if (public_key && strlen(public_key) > 0) {
         if (!db_save_public_key(conn, user_id, public_key)) {
             PQexec(conn, "ROLLBACK");
@@ -188,13 +198,13 @@ char* db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit
     int chat_id = atoi(PQgetvalue(res, 0, 0));
     PQclear(res);
 
-    // Выбираем сообщения в JSON
+    // Выбираем сообщения ВКЛЮЧАЯ удалённые
     char query[512];
     snprintf(query, sizeof(query),
         "SELECT json_agg(row_to_json(t)) FROM ("
         "SELECT id, sender_id, content, sent_at, edited_at, deleted, "
         "reply_to_id, forwarded_from_id, thread_root_id "
-        "FROM messages WHERE chat_type = 'private' AND chat_id = %d AND deleted = FALSE "
+        "FROM messages WHERE chat_type = 'private' AND chat_id = %d "
         "ORDER BY sent_at DESC LIMIT %d"
         ") t", chat_id, limit);
 
@@ -382,7 +392,7 @@ bool db_update_public_key(PGconn *conn, int user_id, const char *public_key) {
 }
 
 char* db_get_chats(PGconn *conn, int user_id) {
-    char stmt[1024];
+    char stmt[1536];
     snprintf(stmt, sizeof(stmt),
         "SELECT json_agg(row_to_json(t)) FROM ("
         "SELECT pc.id, "
@@ -390,12 +400,24 @@ char* db_get_chats(PGconn *conn, int user_id) {
         "CASE WHEN pc.user1_id = %d THEN u2.display_name ELSE u1.display_name END AS other_display_name, "
         "CASE WHEN pc.user1_id = %d THEN u2.avatar_url ELSE u1.avatar_url END AS other_avatar_url, "
         "CASE WHEN pc.user1_id = %d THEN u2.status ELSE u1.status END AS other_status, "
-        "CASE WHEN pc.user1_id = %d THEN u2.last_seen ELSE u1.last_seen END AS other_last_seen "
+        "CASE WHEN pc.user1_id = %d THEN u2.last_seen ELSE u1.last_seen END AS other_last_seen, "
+        "msg.id AS last_msg_id, "
+        "msg.sender_id AS last_sender_id, "
+        "CASE WHEN msg.deleted THEN '[Сообщение удалено]' ELSE msg.content END AS last_content, "
+        "msg.sent_at AS last_sent_at, "
+        "msg.edited_at AS last_edited_at, "
+        "msg.deleted AS last_deleted "
         "FROM private_chats pc "
         "JOIN users u1 ON pc.user1_id = u1.id "
         "JOIN users u2 ON pc.user2_id = u2.id "
+        "LEFT JOIN LATERAL ("
+        "  SELECT id, sender_id, content, sent_at, edited_at, deleted "
+        "  FROM messages "
+        "  WHERE chat_type = 'private' AND chat_id = pc.id "
+        "  ORDER BY sent_at DESC LIMIT 1"
+        ") msg ON true "
         "WHERE pc.user1_id = %d OR pc.user2_id = %d"
-        ") t", 
+        ") t",
         user_id, user_id, user_id, user_id, user_id, user_id, user_id);
     
     PGresult *res = PQexec(conn, stmt);
@@ -429,4 +451,63 @@ int db_get_private_chat_id(PGconn *conn, int user1, int user2) {
     }
     PQclear(res);
     return chat_id;
+}
+
+// Мягкое удаление сообщения (только отправитель)
+bool db_delete_message(PGconn *conn, int message_id, int sender_id) {
+    char stmt[256];
+    snprintf(stmt, sizeof(stmt),
+        "UPDATE messages SET deleted = TRUE WHERE id = %d AND sender_id = %d", message_id, sender_id);
+    PGresult *res = PQexec(conn, stmt);
+    bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    if (!ok) log_db_error(conn, "db_delete_message");
+    PQclear(res);
+    return ok;
+}
+
+// Редактирование сообщения (только отправитель)
+bool db_edit_message(PGconn *conn, int message_id, int sender_id, const char *new_content) {
+    const char *params[3];
+    char id_str[16];
+    snprintf(id_str, sizeof(id_str), "%d", message_id);
+    char sid_str[16];
+    snprintf(sid_str, sizeof(sid_str), "%d", sender_id);
+    params[0] = id_str;
+    params[1] = sid_str;
+    params[2] = new_content;
+
+    PGresult *res = PQexecParams(conn,
+        "UPDATE messages SET content = $3, edited_at = NOW() WHERE id = $1 AND sender_id = $2 AND deleted = FALSE",
+        3, NULL, params, NULL, NULL, 0);
+    bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    if (!ok) log_db_error(conn, "db_edit_message");
+    PQclear(res);
+    return ok;
+}
+
+int db_create_private_chat_if_not_exists(PGconn *conn, int user1_id, int user2_id) {
+    int min_id = user1_id < user2_id ? user1_id : user2_id;
+    int max_id = user1_id > user2_id ? user1_id : user2_id;
+
+    // Проверяем существование
+    char query[256];
+    snprintf(query, sizeof(query), "SELECT id FROM private_chats WHERE user1_id = %d AND user2_id = %d", min_id, max_id);
+    PGresult *res = PQexec(conn, query);
+    if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) {
+        int chat_id = atoi(PQgetvalue(res, 0, 0));
+        PQclear(res);
+        return chat_id;
+    }
+    PQclear(res);
+
+    // Создаём
+    snprintf(query, sizeof(query), "INSERT INTO private_chats (user1_id, user2_id) VALUES (%d, %d) RETURNING id", min_id, max_id);
+    res = PQexec(conn, query);
+    if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) {
+        int chat_id = atoi(PQgetvalue(res, 0, 0));
+        PQclear(res);
+        return chat_id;
+    }
+    PQclear(res);
+    return 0;
 }

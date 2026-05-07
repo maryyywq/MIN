@@ -24,7 +24,8 @@ CREATE TABLE users (
     created_at    TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     last_seen     TIMESTAMPTZ,
     avatar_url    TEXT,                -- URL или путь к аватару
-    status        TEXT DEFAULT 'offline' CHECK (status IN ('online', 'offline'))
+    status        TEXT DEFAULT 'offline' CHECK (status IN ('online', 'offline')),
+    CONSTRAINT unique_username UNIQUE (username);
 );
 
 COMMENT ON TABLE users IS 'Учётные записи пользователей';

@@ -21,6 +21,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Globe, UserPlus, User, LogOut } from 'lucide-react';
+import { useE2EE } from '@/contexts/E2EEContext';
+import { e2ee } from '@/services/e2ee';
 
 const LanguageSwitcher: React.FC = () => {
   const { language, setLanguage } = useLanguage();
@@ -55,6 +57,7 @@ const AppContent: React.FC = () => {
   const { user, logout, isNewUser, clearNewUserFlag } = useAuth();
   const { isConnected, send, on, off } = useSocket();
   const { t } = useLanguage();
+  const { getPublicKeyForUser } = useE2EE(); 
   const [selectedChat, setSelectedChat] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [contacts, setContacts] = useState<{
@@ -64,6 +67,13 @@ const AppContent: React.FC = () => {
     avatar?: string;
     status: 'online' | 'offline' | 'away' | 'busy';
     lastSeen?: string;
+    lastMessage?: {
+      content: string;
+      sentAt: string;
+      deleted?: boolean;
+    };
+    last_sender_id?: number;
+    last_msg_id?: number;
   }[]>([]);
   const [isNewChatOpen, setIsNewChatOpen] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
@@ -74,25 +84,71 @@ const AppContent: React.FC = () => {
   }, [user]);
 
   useEffect(() => {
-    const handleChats = (payload: string, multiline?: string) => {
+    const handleChats = async (payload: string, multiline?: string) => {
       const jsonStr = (payload && (payload.startsWith('[') || payload.startsWith('{'))) ? payload : (multiline || '');
-      if (jsonStr) {
-        try {
-          const chats = JSON.parse(jsonStr);
-          setContacts(chats.map((c: any) => ({
-            id: c.id,
-            name: c.other_display_name || c.other_username,
-            username: c.other_username,
-            avatar: c.other_avatar_url,
-            status: c.other_status || 'offline',
-            lastSeen: c.other_last_seen,
-          })));
-          console.log('📋 Loaded chats:', chats);
-        } catch (e) {
-          console.error('Failed to parse chats', e);
-          setContacts([]);
-        }
-      } else {
+      if (!jsonStr) {
+        setContacts([]);
+        return;
+      }
+
+      try {
+        const chats = JSON.parse(jsonStr);
+        const baseContacts = chats.map((c: any) => ({
+          id: c.id,
+          name: c.other_display_name || c.other_username,
+          username: c.other_username,
+          avatar: c.other_avatar_url,
+          status: c.other_status || 'offline',
+          lastSeen: c.other_last_seen,
+          lastMessage: c.last_content ? {
+            content: c.last_content,
+            sentAt: c.last_sent_at,
+            deleted: c.last_deleted,
+          } : undefined,
+          last_sender_id: c.last_sender_id,
+          last_msg_id: c.last_msg_id,
+        }));
+
+        const decryptedContacts = await Promise.all(
+          baseContacts.map(async (contact) => {
+            if (!contact.lastMessage) return contact;
+
+            // Если сообщение удалено – показываем фиксированный текст
+            if (contact.lastMessage.deleted) {
+              contact.lastMessage.content = 'Сообщение удалено';
+              return contact;
+            }
+
+            // Пытаемся расшифровать
+            try {
+              const isMine = contact.last_sender_id === user?.id;
+              if (isMine) {
+                // Своё сообщение – берём из кеша, если нет – оставляем как есть
+                const cached = localStorage.getItem(`plaintext_${contact.last_msg_id}`);
+                if (cached) {
+                  contact.lastMessage.content = cached;
+                }
+                return contact;
+              } else {
+                // Чужое сообщение – расшифровываем, используя публичный ключ собеседника
+                const key = await getPublicKeyForUser(contact.username);
+                if (key) {
+                  const plain = e2ee.decryptMessage(contact.lastMessage.content, key);
+                  contact.lastMessage.content = plain;
+                }
+                return contact;
+              }
+            } catch (e) {
+              console.warn('Decrypt last message failed', e);
+              return contact;
+            }
+          })
+        );
+
+        setContacts(decryptedContacts);
+        console.log('📋 Loaded chats:', decryptedContacts);
+      } catch (e) {
+        console.error('Failed to parse chats', e);
         setContacts([]);
       }
     };

@@ -30,4 +30,10 @@ bool db_update_public_key(PGconn *conn, int user_id, const char *public_key);
 char* db_get_chats(PGconn *conn, int user_id);
 int db_get_private_chat_id(PGconn *conn, int user1, int user2);
 
+bool db_edit_message(PGconn *conn, int message_id, int sender_id, const char *new_content);
+bool db_delete_message(PGconn *conn, int message_id, int sender_id);
+
+// Создаёт личный чат, если его нет, и возвращает chat_id
+int db_create_private_chat_if_not_exists(PGconn *conn, int user1_id, int user2_id);
+
 #endif
