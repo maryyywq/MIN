@@ -1,5 +1,6 @@
 import React from 'react';
 import { cn } from '@/lib/utils';
+import { useLanguage } from '@/i18n/LanguageContext';
 
 interface ChatListProps {
   chats: {
@@ -9,6 +10,7 @@ interface ChatListProps {
     lastMessage?: {
       content: string;
       sentAt: string;
+      deleted?: boolean;
     };
   }[];
   selectedChatId: number | null;
@@ -16,6 +18,8 @@ interface ChatListProps {
 }
 
 export const ChatList: React.FC<ChatListProps> = ({ chats, selectedChatId, onSelectChat }) => {
+  const { t } = useLanguage();
+
   const formatTime = (dateStr: string) => {
     if (!dateStr) return '';
     const date = new Date(dateStr);
@@ -23,7 +27,7 @@ export const ChatList: React.FC<ChatListProps> = ({ chats, selectedChatId, onSel
     const now = new Date();
     const diffDays = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
     if (diffDays === 0) return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-    if (diffDays === 1) return 'Вчера';
+    if (diffDays === 1) return t('chat.yesterday');
     return date.toLocaleDateString([], { day: 'numeric', month: 'short' });
   };
 
@@ -60,7 +64,7 @@ export const ChatList: React.FC<ChatListProps> = ({ chats, selectedChatId, onSel
             </div>
             {chat.lastMessage && (
               <p className="text-sm text-muted-foreground truncate mt-0.5">
-                {chat.lastMessage.content}
+                {chat.lastMessage.deleted ? t('chat.deletedMessage') : chat.lastMessage.content}
               </p>
             )}
           </div>

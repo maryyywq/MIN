@@ -36,6 +36,11 @@ export default {
     minutesAgo: "min ago",
     hoursAgo: "hr ago",
     daysAgo: "d ago",
+    edited: "Edited",
+    deletedMessage: "Message deleted",
+    yesterday: "Yesterday",
+    edit: "Edit",
+    delete: "Delete",
   },
   status: {
     online: "Online",

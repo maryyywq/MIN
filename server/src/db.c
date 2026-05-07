@@ -511,3 +511,14 @@ int db_create_private_chat_if_not_exists(PGconn *conn, int user1_id, int user2_i
     PQclear(res);
     return 0;
 }
+
+// Удалить сообщение (любой участник чата)
+bool db_delete_message_any(PGconn *conn, int message_id) {
+    char stmt[256];
+    snprintf(stmt, sizeof(stmt), "UPDATE messages SET deleted = TRUE WHERE id = %d", message_id);
+    PGresult *res = PQexec(conn, stmt);
+    bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    if (!ok) log_db_error(conn, "db_delete_message_any");
+    PQclear(res);
+    return ok;
+}

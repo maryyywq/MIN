@@ -289,8 +289,48 @@ void process_command(client_state_t *state, char *cmd) {
             return;
         }
         int msg_id = atoi(msg_id_str);
-        if (db_delete_message(state->db_conn, msg_id, state->user_id)) {
+
+        // Проверим, что пользователь имеет доступ к сообщению (участник того же чата)
+        char check[256];
+        snprintf(check, sizeof(check),
+                "SELECT m.chat_type, m.chat_id FROM messages m "
+                "JOIN private_chats pc ON (m.chat_type = 'private' AND m.chat_id = pc.id) "
+                "WHERE m.id = %d AND (pc.user1_id = %d OR pc.user2_id = %d)",
+                msg_id, state->user_id, state->user_id);
+        PGresult *check_res = PQexec(state->db_conn, check);
+        if (PQresultStatus(check_res) != PGRES_TUPLES_OK || PQntuples(check_res) == 0) {
+            // Нет прав или сообщение не существует
+            send_response(state, "ERROR", "Cannot delete this message");
+            PQclear(check_res);
+            return;
+        }
+        char *chat_type_str = PQgetvalue(check_res, 0, 0);
+        int chat_id = atoi(PQgetvalue(check_res, 0, 1));
+        PQclear(check_res);
+
+        // Выполняем удаление
+        if (db_delete_message_any(state->db_conn, msg_id)) {
             send_response(state, "OK", "Message deleted");
+
+            // Уведомляем собеседника
+            if (strcmp(chat_type_str, "private") == 0) {
+                int other_uid;
+                char other_query[128];
+                snprintf(other_query, sizeof(other_query),
+                        "SELECT CASE WHEN user1_id = %d THEN user2_id ELSE user1_id END "
+                        "FROM private_chats WHERE id = %d", state->user_id, chat_id);
+                PGresult *other_res = PQexec(state->db_conn, other_query);
+                if (PQresultStatus(other_res) == PGRES_TUPLES_OK && PQntuples(other_res) > 0) {
+                    other_uid = atoi(PQgetvalue(other_res, 0, 0));
+                    struct lws *other_wsi = get_wsi_by_user_id(other_uid);
+                    if (other_wsi) {
+                        char notif[32];
+                        snprintf(notif, sizeof(notif), "%d", msg_id);
+                        send_response((client_state_t*)lws_wsi_user(other_wsi), "MESSAGE_UPDATED", notif);
+                    }
+                }
+                PQclear(other_res);
+            }
         } else {
             send_response(state, "ERROR", "Could not delete message");
         }
@@ -302,7 +342,7 @@ void process_command(client_state_t *state, char *cmd) {
             return;
         }
         char *msg_id_str = strtok_r(NULL, " ", &saveptr);
-        char *new_content = saveptr; // остаток строки после ID
+        char *new_content = saveptr;
         if (!msg_id_str || !new_content || strlen(new_content) == 0) {
             send_response(state, "ERROR", "Usage: EDIT_MESSAGE <id> <new_content>");
             return;
@@ -310,6 +350,39 @@ void process_command(client_state_t *state, char *cmd) {
         int msg_id = atoi(msg_id_str);
         if (db_edit_message(state->db_conn, msg_id, state->user_id, new_content)) {
             send_response(state, "OK", "Message edited");
+
+            // --- УВЕДОМЛЕНИЕ СОБЕСЕДНИКУ ---
+            char info_query[128];
+            snprintf(info_query, sizeof(info_query), "SELECT chat_type, chat_id FROM messages WHERE id = %d", msg_id);
+            PGresult *info_res = PQexec(state->db_conn, info_query);
+            if (PQresultStatus(info_res) == PGRES_TUPLES_OK && PQntuples(info_res) > 0) {
+                char *chat_type_str = PQgetvalue(info_res, 0, 0);
+                int chat_id = atoi(PQgetvalue(info_res, 0, 1));
+                PQclear(info_res);
+
+                if (strcmp(chat_type_str, "private") == 0) {
+                    snprintf(info_query, sizeof(info_query),
+                            "SELECT CASE WHEN user1_id = %d THEN user2_id ELSE user1_id END AS other_id "
+                            "FROM private_chats WHERE id = %d",
+                            state->user_id, chat_id);
+                    info_res = PQexec(state->db_conn, info_query);
+                    if (PQresultStatus(info_res) == PGRES_TUPLES_OK && PQntuples(info_res) > 0) {
+                        int other_uid = atoi(PQgetvalue(info_res, 0, 0));
+                        struct lws *other_wsi = get_wsi_by_user_id(other_uid);
+                        if (other_wsi) {
+                            char notif[32];
+                            snprintf(notif, sizeof(notif), "%d", msg_id);
+                            send_response((client_state_t*)lws_wsi_user(other_wsi), "MESSAGE_UPDATED", notif);
+                        }
+                        PQclear(info_res);
+                    } else {
+                        PQclear(info_res);
+                    }
+                }
+            } else {
+                PQclear(info_res);
+            }
+            // ---------------------------------
         } else {
             send_response(state, "ERROR", "Could not edit message");
         }

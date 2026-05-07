@@ -36,4 +36,6 @@ bool db_delete_message(PGconn *conn, int message_id, int sender_id);
 // Создаёт личный чат, если его нет, и возвращает chat_id
 int db_create_private_chat_if_not_exists(PGconn *conn, int user1_id, int user2_id);
 
+bool db_delete_message_any(PGconn *conn, int message_id);
+
 #endif

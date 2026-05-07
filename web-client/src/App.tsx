@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { SocketProvider, useSocket } from '@/contexts/SocketContext';
 import { LanguageProvider, useLanguage } from '@/i18n/LanguageContext';
-import { E2EEProvider } from '@/contexts/E2EEContext';
+import { E2EEProvider, useE2EE } from '@/contexts/E2EEContext';
 import { LoginForm } from '@/components/LoginForm';
 import { RegisterForm } from '@/components/RegisterForm';
 import { ChatList } from '@/components/ChatList';
@@ -21,7 +21,6 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Globe, UserPlus, User, LogOut } from 'lucide-react';
-import { useE2EE } from '@/contexts/E2EEContext';
 import { e2ee } from '@/services/e2ee';
 
 const LanguageSwitcher: React.FC = () => {
@@ -57,7 +56,7 @@ const AppContent: React.FC = () => {
   const { user, logout, isNewUser, clearNewUserFlag } = useAuth();
   const { isConnected, send, on, off } = useSocket();
   const { t } = useLanguage();
-  const { getPublicKeyForUser } = useE2EE(); 
+  const { getPublicKeyForUser } = useE2EE();
   const [selectedChat, setSelectedChat] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [contacts, setContacts] = useState<{
@@ -82,6 +81,18 @@ const AppContent: React.FC = () => {
   useEffect(() => {
     if (!user) setChatsRequested(false);
   }, [user]);
+
+  // Оптимистичное обновление последнего сообщения в контактах
+  const updateContactLastMessage = (
+    username: string,
+    newLastMessage?: { content: string; sentAt: string; deleted?: boolean }
+  ) => {
+    setContacts(prev =>
+      prev.map(c =>
+        c.username === username ? { ...c, lastMessage: newLastMessage } : c
+      )
+    );
+  };
 
   useEffect(() => {
     const handleChats = async (payload: string, multiline?: string) => {
@@ -112,25 +123,15 @@ const AppContent: React.FC = () => {
         const decryptedContacts = await Promise.all(
           baseContacts.map(async (contact) => {
             if (!contact.lastMessage) return contact;
+            if (contact.lastMessage.deleted) return contact;
 
-            // Если сообщение удалено – показываем фиксированный текст
-            if (contact.lastMessage.deleted) {
-              contact.lastMessage.content = 'Сообщение удалено';
-              return contact;
-            }
-
-            // Пытаемся расшифровать
             try {
               const isMine = contact.last_sender_id === user?.id;
               if (isMine) {
-                // Своё сообщение – берём из кеша, если нет – оставляем как есть
                 const cached = localStorage.getItem(`plaintext_${contact.last_msg_id}`);
-                if (cached) {
-                  contact.lastMessage.content = cached;
-                }
+                if (cached) contact.lastMessage.content = cached;
                 return contact;
               } else {
-                // Чужое сообщение – расшифровываем, используя публичный ключ собеседника
                 const key = await getPublicKeyForUser(contact.username);
                 if (key) {
                   const plain = e2ee.decryptMessage(contact.lastMessage.content, key);
@@ -154,7 +155,7 @@ const AppContent: React.FC = () => {
     };
     on('CHATS', handleChats);
     return () => off('CHATS');
-  }, [on, off]);
+  }, [on, off, user?.id, getPublicKeyForUser]);
 
   useEffect(() => {
     const handleNewChat = (payload: string) => {
@@ -289,7 +290,13 @@ const AppContent: React.FC = () => {
       </div>
       <div className="flex-1 flex flex-col">
         {selectedChat ? (
-          <ChatArea recipient={selectedChat} currentUserId={user.id} currentUser={user.username} contacts={contacts} />
+          <ChatArea
+            recipient={selectedChat}
+            currentUserId={user.id}
+            currentUser={user.username}
+            contacts={contacts}
+            updateContactLastMessage={updateContactLastMessage}
+          />
         ) : (
           <div className="flex-1 flex items-center justify-center text-muted-foreground">
             <p>{t('chat.selectChat')}</p>

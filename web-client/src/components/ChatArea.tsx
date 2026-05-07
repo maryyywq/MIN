@@ -13,6 +13,7 @@ interface ChatAreaProps {
   currentUserId: number;
   currentUser?: string;
   contacts: { username: string; name: string; status: string; lastSeen?: string; avatar?: string }[];
+  updateContactLastMessage?: (username: string, lastMessage?: { content: string; sentAt: string; deleted?: boolean }) => void;
 }
 
 function formatLastSeen(lastSeen: string | undefined, t: (key: string) => string): string {
@@ -32,14 +33,13 @@ function formatLastSeen(lastSeen: string | undefined, t: (key: string) => string
 
 const PLAINTEXT_CACHE_PREFIX = 'plaintext_';
 
-export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, currentUser, contacts }) => {
+export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, currentUser, contacts, updateContactLastMessage }) => {
   const [messages, setMessages] = useState<Message[]>([]);
   const { send, on, off } = useSocket();
   const { encryptForUser, decryptFromUser, isReady, hasKeys, getPublicKeyForUser } = useE2EE();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const { t } = useLanguage();
 
-  // Новые состояния
   const [tooltipMsg, setTooltipMsg] = useState<Message | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number, message: Message } | null>(null);
   const [editMsg, setEditMsg] = useState<Message | null>(null);
@@ -74,30 +74,28 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
       try {
         const rawMessages: Message[] = JSON.parse(payload);
         const processed = rawMessages.map((msg) => {
-          // Для удалённых сообщений сразу подменяем контент
           if (msg.deleted) {
-            return { ...msg, content: 'Сообщение удалено' };
+            return { ...msg, content: t('chat.deletedMessage') };
           }
           return msg;
         });
 
-        // Расшифровываем только неудалённые сообщения
         const recipientKey = await getPublicKeyForUser(recipient);
         const decrypted = await Promise.all(
           processed.map(async (msg) => {
-            if (msg.deleted) return msg; // уже заменено
+            if (msg.deleted) return msg;
             const isMine = msg.sender_id === currentUserId;
             if (isMine) {
               const cached = getPlainText(msg.id);
               if (cached) return { ...msg, content: cached };
-              return msg; // без расшифровки
+              return msg;
             } else {
               if (!recipientKey) return msg;
               try {
                 const content = e2ee.decryptMessage(msg.content, recipientKey);
                 return { ...msg, content };
               } catch {
-                return { ...msg, content: msg.content }; // не расшифровано
+                return { ...msg, content: msg.content };
               }
             }
           })
@@ -130,19 +128,27 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
     const handleNewMessage = (senderUsername: string) => {
       if (senderUsername === currentUser) return;
       loadHistory();
+      send('GET_CHATS'); // фоновая синхронизация
+    };
+
+    const handleMessageUpdated = () => {
+      loadHistory();
+      send('GET_CHATS'); // фоновая синхронизация
     };
 
     on('HISTORY', handleHistory);
     on('SENT', handleSent);
     on('NEW_MESSAGE', handleNewMessage);
+    on('MESSAGE_UPDATED', handleMessageUpdated);
     loadHistory();
 
     return () => {
       off('HISTORY');
       off('SENT');
       off('NEW_MESSAGE');
+      off('MESSAGE_UPDATED');
     };
-  }, [recipient, currentUserId, currentUser, on, off, send, getPublicKeyForUser]);
+  }, [recipient, currentUserId, currentUser, on, off, send, getPublicKeyForUser, t]);
 
   const handleSend = async (text: string) => {
     if (!text.trim()) return;
@@ -153,6 +159,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
     try {
       const encrypted = await encryptForUser(text, recipient);
       send(`SEND ${recipient} ${encrypted}`);
+      send('GET_CHATS');
       const tempId = Date.now();
       setPlainText(tempId, text);
       setMessages(prev => [...prev, {
@@ -168,39 +175,54 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
     }
   };
 
-  // Удаление сообщения
   const handleDelete = (msgId: number) => {
     send(`DELETE_MESSAGE ${msgId}`);
     setMessages(prev =>
       prev.map(m =>
-        m.id === msgId ? { ...m, deleted: true, content: 'Сообщение удалено' } : m
+        m.id === msgId ? { ...m, deleted: true, content: t('chat.deletedMessage') } : m
       )
     );
     setContextMenu(null);
-    // Обновляем список чатов, чтобы последнее сообщение изменилось
-    send('GET_CHATS');
+    // Оптимистичное обновление списка чатов
+    if (updateContactLastMessage) {
+      updateContactLastMessage(recipient, {
+        content: t('chat.deletedMessage'),
+        sentAt: new Date().toISOString(),
+        deleted: true,
+      });
+    }
+    send('GET_CHATS'); // для подстраховки
   };
 
-  // Редактирование сообщения
   const handleEdit = async (msgId: number, newContent: string) => {
     try {
       const encrypted = await encryptForUser(newContent, recipient);
       send(`EDIT_MESSAGE ${msgId} ${encrypted}`);
-      setMessages(prev => prev.map(m => m.id === msgId ? { ...m, content: newContent, edited_at: new Date().toISOString() } : m));
-      // Сохраняем новый plaintext в кэш
+      setMessages(prev =>
+        prev.map(m =>
+          m.id === msgId ? { ...m, content: newContent, edited_at: new Date().toISOString() } : m
+        )
+      );
       setPlainText(msgId, newContent);
       setEditMsg(null);
+      // Оптимистичное обновление списка чатов
+      if (updateContactLastMessage) {
+        updateContactLastMessage(recipient, {
+          content: newContent,
+          sentAt: new Date().toISOString(),
+          deleted: false,
+        });
+      }
+      send('GET_CHATS');
     } catch (err) {
       console.error('Edit failed', err);
     }
   };
 
-  // Прокрутка вниз
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  // Закрытие контекстного меню при клике вне
   useEffect(() => {
     const handleClick = () => setContextMenu(null);
     document.addEventListener('click', handleClick);
@@ -232,15 +254,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
               )}>
                 <p className="text-sm">{msg.content}</p>
                 <div className="flex items-center justify-end gap-1 mt-1">
-                  {msg.edited_at && <span className="text-[10px] opacity-70">Изменено</span>}
+                  {msg.edited_at && <span className="text-[10px] opacity-70">{t('chat.edited')}</span>}
                   <span className="text-[10px] opacity-70">
                     {new Date(msg.sent_at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })}
                   </span>
                 </div>
-                {/* Тултип с полной датой */}
                 {tooltipMsg?.id === msg.id && (
                   <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 bg-black text-white text-xs rounded py-1 px-2 whitespace-nowrap z-10">
-                    {new Date(msg.sent_at).toLocaleString(undefined, {hour12: false})}
+                    <div>{new Date(msg.sent_at).toLocaleString(undefined, { hour12: false })}</div>
+                    {msg.edited_at && (
+                      <div className="text-[10px] opacity-70">
+                        {t('chat.edited')}: {new Date(msg.edited_at).toLocaleString(undefined, { hour12: false })}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -255,7 +281,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
         editMsg={editMsg}
         onCancelEdit={() => setEditMsg(null)}
       />
-      {/* Контекстное меню */}
       {contextMenu && (
         <div
           className="fixed z-50 bg-popover border rounded-md shadow-md py-1 text-sm"
@@ -266,12 +291,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
               <button className="w-full px-3 py-1.5 text-left hover:bg-accent" onClick={() => {
                 setEditMsg(contextMenu.message);
                 setContextMenu(null);
-              }}>Редактировать</button>
-              <button className="w-full px-3 py-1.5 text-left hover:bg-accent text-destructive" onClick={() => handleDelete(contextMenu.message.id)}>Удалить</button>
+              }}>{t('chat.edit')}</button>
+              <button className="w-full px-3 py-1.5 text-left hover:bg-accent text-destructive" onClick={() => handleDelete(contextMenu.message.id)}>{t('chat.delete')}</button>
             </>
           )}
           {contextMenu.message.sender_id !== currentUserId && (
-            <button className="w-full px-3 py-1.5 text-left hover:bg-accent text-destructive" onClick={() => handleDelete(contextMenu.message.id)}>Удалить</button>
+            <button className="w-full px-3 py-1.5 text-left hover:bg-accent text-destructive" onClick={() => handleDelete(contextMenu.message.id)}>{t('chat.delete')}</button>
           )}
         </div>
       )}

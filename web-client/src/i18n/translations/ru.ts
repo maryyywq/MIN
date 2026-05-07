@@ -36,6 +36,11 @@ export default {
     minutesAgo: "мин. назад",
     hoursAgo: "ч. назад",
     daysAgo: "дн. назад",
+    edited: "Изменено",
+    deletedMessage: "Сообщение удалено",
+    yesterday: "Вчера",
+    edit: "Редактировать",
+    delete: "Удалить",
   },
   status: {
     online: "В сети",
