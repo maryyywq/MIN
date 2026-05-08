@@ -11,7 +11,6 @@ bool db_register_user(PGconn *conn, const char *login, const char *password, con
 int db_check_credentials(PGconn *conn, const char *login, const char *password);
 int db_get_user_id(PGconn *conn, const char *login);
 
-// Обновленные функции: добавлен аргумент reply_to_id
 int db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const char *content, int reply_to_id);
 int db_save_group_message(PGconn *conn, int group_id, int sender_id, const char *content, int reply_to_id);
 
@@ -35,7 +34,6 @@ bool db_delete_message_any(PGconn *conn, int message_id);
 
 int db_create_private_chat_if_not_exists(PGconn *conn, int user1_id, int user2_id);
 
-// Групповые чаты
 int  db_create_group(PGconn *conn, const char *group_name, int owner_id);
 bool db_add_group_member(PGconn *conn, int group_id, int user_id);
 bool db_add_group_member_with_key(PGconn *conn, int group_id, int user_id, const char *encrypted_key);
@@ -44,5 +42,7 @@ char* db_get_group_members(PGconn *conn, int group_id);
 char* db_get_group_history(PGconn *conn, int group_id, int limit);
 char* db_get_group_keys(PGconn *conn, int group_id);
 bool db_update_group_info(PGconn *conn, int gid, const char *name, const char *avatar);
+
+bool db_toggle_reaction(PGconn *conn, int message_id, int user_id, const char *emoji);
 
 #endif

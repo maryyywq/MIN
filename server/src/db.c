@@ -160,6 +160,7 @@ int db_create_private_chat_if_not_exists(PGconn *conn, int user1_id, int user2_i
     return id;
 }
 
+// ИЗМЕНЕНО: Добавлена выгрузка реакций из БД
 char* db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit) {
     int chat_id = db_create_private_chat_if_not_exists(conn, user1_id, user2_id);
     const char *params[2];
@@ -169,7 +170,8 @@ char* db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit
 
     PGresult *res = PQexecParams(conn,
         "SELECT REGEXP_REPLACE(COALESCE(json_agg(t)::text, '[]'), '[\\n\\r]+', ' ', 'g') FROM ("
-        "  SELECT id, sender_id, content, sent_at, edited_at, deleted, reply_to_id "
+        "  SELECT id, sender_id, content, sent_at, edited_at, deleted, reply_to_id, "
+        "  (SELECT COALESCE(json_agg(json_build_object('emoji', r.emoji, 'user_id', r.user_id)), '[]') FROM reactions r WHERE r.message_id = messages.id) as reactions "
         "  FROM messages WHERE chat_type = 'private' AND chat_id = $1 "
         "  ORDER BY sent_at DESC LIMIT $2"
         ") t", 2, NULL, params, NULL, NULL, 0);
@@ -367,6 +369,7 @@ char* db_get_group_members(PGconn *conn, int group_id) {
     return result;
 }
 
+// ИЗМЕНЕНО: Добавлена выгрузка реакций из БД
 char* db_get_group_history(PGconn *conn, int group_id, int limit) {
     const char *params[2];
     char gid_s[12], lim_s[12];
@@ -377,7 +380,8 @@ char* db_get_group_history(PGconn *conn, int group_id, int limit) {
         "SELECT REGEXP_REPLACE(COALESCE(json_agg(t)::text, '[]'), '[\\n\\r]+', ' ', 'g') FROM ("
         "  SELECT m.id, m.sender_id, m.content, "
         "         m.sent_at, m.edited_at, m.deleted, "
-        "         u.username as sender_login, u.display_name as sender_name, u.avatar_url as sender_avatar, m.reply_to_id "
+        "         u.username as sender_login, u.display_name as sender_name, u.avatar_url as sender_avatar, m.reply_to_id, "
+        "         (SELECT COALESCE(json_agg(json_build_object('emoji', r.emoji, 'user_id', r.user_id)), '[]') FROM reactions r WHERE r.message_id = m.id) as reactions "
         "  FROM messages m JOIN users u ON m.sender_id = u.id "
         "  WHERE m.chat_type = 'group' AND m.chat_id = $1 ORDER BY m.sent_at DESC LIMIT $2"
         ") t", 2, NULL, params, NULL, NULL, 0);
@@ -414,6 +418,33 @@ bool db_update_group_info(PGconn *conn, int gid, const char *name, const char *a
     PGresult *res = PQexecParams(conn, "UPDATE group_chats SET name = COALESCE($2, name), avatar_url = COALESCE($3, avatar_url) WHERE id = $1", 3, NULL, params, NULL, NULL, 0);
     bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
     if (!ok) log_db_error(conn, "db_update_group_info");
+    PQclear(res);
+    return ok;
+}
+
+// ДОБАВЛЕНО: Функция для переключения реакции (Like/Unlike)
+bool db_toggle_reaction(PGconn *conn, int message_id, int user_id, const char *emoji) {
+    const char *params[3];
+    char mid_s[12], uid_s[12];
+    sprintf(mid_s, "%d", message_id);
+    sprintf(uid_s, "%d", user_id);
+    params[0] = mid_s; params[1] = uid_s; params[2] = emoji;
+
+    // Проверяем, ставил ли уже пользователь эту реакцию
+    PGresult *res = PQexecParams(conn, "SELECT id FROM reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3", 3, NULL, params, NULL, NULL, 0);
+    bool exists = (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0);
+    PQclear(res);
+
+    if (exists) {
+        // Убираем реакцию
+        res = PQexecParams(conn, "DELETE FROM reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3", 3, NULL, params, NULL, NULL, 0);
+    } else {
+        // Добавляем реакцию
+        res = PQexecParams(conn, "INSERT INTO reactions (message_id, user_id, emoji) VALUES ($1, $2, $3)", 3, NULL, params, NULL, NULL, 0);
+    }
+    
+    bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
+    if (!ok) log_db_error(conn, "db_toggle_reaction");
     PQclear(res);
     return ok;
 }

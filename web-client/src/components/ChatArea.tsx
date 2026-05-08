@@ -6,9 +6,26 @@ import { MessageInput } from './MessageInput';
 import { cn, getServerUrl } from '@/lib/utils';
 import { useLanguage } from '@/i18n/LanguageContext';
 import toast from 'react-hot-toast';
-import type { Message } from '@/types';
-import { e2ee } from '@/services/e2ee';
 import { GroupSettingsDialog } from './GroupSettingsDialog';
+import { FileIcon, Download } from 'lucide-react'; // Добавили иконки
+
+interface Message {
+  id: number;
+  sender_id: number;
+  content: string;
+  sent_at: string;
+  edited_at?: string;
+  deleted: boolean;
+  reply_to_id?: number;
+  sender_login?: string;
+  sender_name?: string;
+  sender_avatar?: string;
+  isSystem?: boolean;
+  isDecrypted?: boolean;
+  rawContent?: string;
+  forceRefresh?: boolean;
+  reactions?: { emoji: string; user_id: number }[];
+}
 
 interface ChatAreaProps {
   recipient: string;
@@ -19,11 +36,12 @@ interface ChatAreaProps {
 }
 
 const PLAINTEXT_CACHE_PREFIX = 'plaintext_';
+const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
 
-export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, currentUser, contacts, updateContactLastMessage }) => {
-  const [messages, setMessages] = useState<any[]>([]);
+export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, contacts }) => {
+  const [messages, setMessages] = useState<Message[]>([]);
   const { send, on, off } = useSocket();
-  const { encryptForUser, isReady, hasKeys, getPublicKeyForUser } = useE2EE();
+  const { encryptForUser, isReady, getPublicKeyForUser } = useE2EE();
   const { getGroupKey, encryptGroupMessage, decryptGroupMessage } = useGroupE2EE();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const { t, language } = useLanguage();
@@ -45,15 +63,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
     }
     const contact = contacts.find(c => c.username === recipient);
     
-    // Форматирование статуса онлайна и времени
     let statusText = contact?.status === 'online' ? t('chat.online') : t('chat.offline');
-    
     if (contact?.status !== 'online' && contact?.lastSeen) {
       const date = new Date(contact.lastSeen);
       const now = new Date();
-      
       const isToday = date.getDate() === now.getDate() && date.getMonth() === now.getMonth() && date.getFullYear() === now.getFullYear();
-      
       const yesterday = new Date(now);
       yesterday.setDate(yesterday.getDate() - 1);
       const isYesterday = date.getDate() === yesterday.getDate() && date.getMonth() === yesterday.getMonth() && date.getFullYear() === yesterday.getFullYear();
@@ -61,11 +75,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
       const locale = language === 'ru' ? 'ru-RU' : 'en-GB';
       const timeStr = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
       
-      if (isToday) {
-        statusText = `${t('chat.lastSeen')} ${t('chat.todayAt')} ${timeStr}`;
-      } else if (isYesterday) {
-        statusText = `${t('chat.lastSeen')} ${t('chat.yesterdayAt')} ${timeStr}`;
-      } else {
+      if (isToday) statusText = `${t('chat.lastSeen')} ${t('chat.todayAt')} ${timeStr}`;
+      else if (isYesterday) statusText = `${t('chat.lastSeen')} ${t('chat.yesterdayAt')} ${timeStr}`;
+      else {
         const dateStr = date.toLocaleDateString(locale, { day: '2-digit', month: '2-digit' });
         statusText = `${t('chat.lastSeen')} ${dateStr} ${t('chat.at')} ${timeStr}`;
       }
@@ -112,6 +124,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
               content = cached || t('chat.encryptedMessage');
               if (!cached) isSystem = true;
             } else if (otherKey) {
+              // @ts-ignore
+              const { e2ee } = await import('@/services/e2ee');
               content = e2ee.decryptMessage(content, otherKey);
             } else { content = t('chat.encryptedMessage'); isSystem = true; }
           }
@@ -188,7 +202,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
       }
       const tempId = Date.now();
       localStorage.setItem(PLAINTEXT_CACHE_PREFIX + tempId, text);
-      setMessages(prev => [...prev, { id: tempId, sender_id: currentUserId, content: text, sent_at: new Date().toISOString(), deleted: false, reply_to_id: replyMsg?.id, isDecrypted: true, rawContent: text }]);
+      setMessages(prev => [...prev, { id: tempId, sender_id: currentUserId, content: text, sent_at: new Date().toISOString(), deleted: false, reply_to_id: replyMsg?.id, isDecrypted: true, rawContent: text, reactions: [] }]);
       setReplyMsg(null);
       send('GET_CHATS');
     } catch (err) { toast.error(t('errors.encryptionFailed')); }
@@ -207,9 +221,24 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
 
   const handleDelete = (id: number) => {
     send(`DELETE_MESSAGE ${id}`);
-    setMessages(prev => prev.map(m => m.id === id ? { ...m, deleted: true, content: t('chat.deletedMessage'), isSystem: true } : m));
+    setMessages(prev => prev.map(m => m.id === id ? { ...m, deleted: true, content: t('chat.deletedMessage'), isSystem: true, reactions: [] } : m));
     setContextMenu(null);
     send('GET_CHATS');
+  };
+
+  const handleReact = (msgId: number, emoji: string) => {
+    send(`REACT ${msgId} ${emoji}`);
+    setMessages(prev => prev.map(m => {
+      if (m.id === msgId) {
+        const currentReactions = m.reactions || [];
+        const hasReacted = currentReactions.some(r => r.user_id === currentUserId && r.emoji === emoji);
+        let newReactions;
+        if (hasReacted) newReactions = currentReactions.filter(r => !(r.user_id === currentUserId && r.emoji === emoji));
+        else newReactions = [...currentReactions, { emoji, user_id: currentUserId }];
+        return { ...m, reactions: newReactions };
+      }
+      return m;
+    }));
   };
 
   const handleScrollToMessage = (msgId: number) => {
@@ -219,8 +248,58 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
       setHighlightedMsgId(msgId);
       setTimeout(() => setHighlightedMsgId(null), 2000);
     } else {
-      toast.error("Сообщение слишком старое и не загружено");
+      toast.error("Сообщение не найдено");
     }
+  };
+
+  // ФУНКЦИЯ ДЛЯ СКАЧИВАНИЯ ФАЙЛА
+  const downloadFile = (filename: string, mimeType: string, base64: string) => {
+    const a = document.createElement('a');
+    a.href = `data:${mimeType};base64,${base64}`;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  // ПАРСЕР КОНТЕНТА: Текст, Картинка или Файл
+  const renderMessageContent = (content: string) => {
+    const fileMatch = content.match(/^\[FILE:(.+?):(.*?)\]([\s\S]*)$/);
+    if (fileMatch) {
+      const [, filename, mimeType, base64Data] = fileMatch;
+      const dataUrl = `data:${mimeType};base64,${base64Data}`;
+
+      if (mimeType.startsWith('image/')) {
+        return (
+          <img 
+            src={dataUrl} 
+            alt={filename} 
+            className="max-w-[250px] max-h-[250px] object-cover rounded cursor-pointer border border-border/50 hover:opacity-90"
+            onClick={(e) => { e.stopPropagation(); downloadFile(filename, mimeType, base64Data); }}
+            title="Нажмите, чтобы сохранить"
+          />
+        );
+      } else {
+        return (
+          <div 
+            className="flex items-center gap-3 p-3 bg-black/10 dark:bg-white/10 rounded cursor-pointer hover:bg-black/20 dark:hover:bg-white/20 transition-colors"
+            onClick={(e) => { e.stopPropagation(); downloadFile(filename, mimeType, base64Data); }}
+            title="Нажмите, чтобы скачать"
+          >
+            <div className="bg-primary text-primary-foreground p-2 rounded-full">
+              <FileIcon className="h-5 w-5" />
+            </div>
+            <div className="overflow-hidden">
+              <p className="font-semibold text-sm truncate max-w-[200px]">{filename}</p>
+              <p className="text-[10px] opacity-70 mt-0.5 flex items-center gap-1">
+                <Download className="h-3 w-3" /> Нажмите для скачивания
+              </p>
+            </div>
+          </div>
+        );
+      }
+    }
+    return <p className="text-sm whitespace-pre-wrap">{content}</p>;
   };
 
   useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
@@ -233,7 +312,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
 
   return (
     <div className="flex flex-col h-full bg-background" onClick={() => setContextMenu(null)}>
-      {/* HEADER */}
       <div 
         className={cn("border-b px-4 py-3 flex items-center gap-3", chatInfo.type === 'group' && "cursor-pointer hover:bg-accent/50 transition-colors")}
         onClick={() => chatInfo.type === 'group' && setIsGroupSettingsOpen(true)}
@@ -253,12 +331,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
           const isSystem = msg.isSystem || msg.deleted || msg.content === t('chat.decryptionError') || msg.content === t('chat.encryptedMessage');
           const parentMsg = msg.reply_to_id ? messages.find(m => m.id === msg.reply_to_id) : null;
 
+          const reactionGroups = msg.reactions?.reduce((acc: any, r: any) => {
+            if (!acc[r.emoji]) acc[r.emoji] = { count: 0, me: false };
+            acc[r.emoji].count++;
+            if (r.user_id === currentUserId) acc[r.emoji].me = true;
+            return acc;
+          }, {});
+
           return (
-            <div 
-              key={msg.id} 
-              id={`message-${msg.id}`}
-              className={cn("flex flex-col", isOwn ? "items-end" : "items-start")}
-            >
+            <div key={msg.id} id={`message-${msg.id}`} className={cn("flex flex-col", isOwn ? "items-end" : "items-start")}>
               {chatInfo.type === 'group' && !isOwn && (
                 <div className="flex items-center gap-2 mb-1 ml-1">
                   <div className="w-5 h-5 rounded-full bg-primary/20 flex items-center justify-center overflow-hidden shrink-0">
@@ -291,21 +372,37 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
                     )}
                   >
                     <p className="font-bold opacity-70">{t('chat.replyingTo')}</p>
-                    <p className="truncate">{parentMsg ? parentMsg.content : "..."}</p>
+                    <p className="truncate">{parentMsg?.content.startsWith('[FILE:') ? `📎 ${t('chat.attachment')}` : parentMsg?.content || "..."}</p>
                   </div>
                 )}
                 
-                <p className="text-sm whitespace-pre-wrap">{msg.content}</p>
+                {/* Отрисовываем либо текст, либо файл */}
+                {renderMessageContent(msg.content)}
+                
                 <div className="flex items-center justify-end gap-1 mt-1">
                   {msg.edited_at && <span className="text-[10px] opacity-70">{t('chat.edited')}</span>}
                   <span className="text-[10px] opacity-70 block text-right">
                     {new Date(msg.sent_at).toLocaleTimeString(language === 'ru' ? 'ru-RU' : 'en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })}
                   </span>
                 </div>
-                {tooltipMsg?.id === msg.id && (
-                  <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] rounded px-2 py-1 z-10 whitespace-nowrap">
-                    <div>{new Date(msg.sent_at).toLocaleString(language === 'ru' ? 'ru-RU' : 'en-GB', { hour12: false })}</div>
-                    {msg.edited_at && <div className="opacity-70 border-t border-white/20 mt-1 pt-1">{t('chat.edited')}: {new Date(msg.edited_at).toLocaleString(language === 'ru' ? 'ru-RU' : 'en-GB', { hour12: false })}</div>}
+
+                {reactionGroups && Object.keys(reactionGroups).length > 0 && !msg.deleted && (
+                  <div className={cn("flex flex-wrap gap-1 mt-1", isOwn ? "justify-end" : "justify-start")}>
+                    {Object.entries(reactionGroups).map(([emoji, data]: any) => (
+                      <button 
+                         key={emoji}
+                         onClick={(e) => { e.stopPropagation(); handleReact(msg.id, emoji); }}
+                         className={cn(
+                           "text-[11px] px-1.5 py-0.5 rounded-full flex items-center gap-1 transition-transform hover:scale-105", 
+                           data.me 
+                             ? (isOwn ? "bg-white/30 border border-white/40" : "bg-primary/20 text-primary border border-primary/30")
+                             : (isOwn ? "bg-black/10 border border-transparent" : "bg-black/5 text-foreground border border-transparent")
+                         )}
+                      >
+                        <span>{emoji}</span>
+                        <span className="opacity-80 font-semibold">{data.count}</span>
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
@@ -328,14 +425,34 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, cu
       />
       
       {contextMenu && (
-        <div className="fixed z-50 bg-popover border rounded shadow-md py-1 text-sm" style={{ left: contextMenu.x, top: contextMenu.y }}>
+        <div className="fixed z-50 bg-popover border rounded shadow-md text-sm" style={{ left: contextMenu.x, top: contextMenu.y }}>
           {!contextMenu.message.deleted && (
               <>
+                <div className="flex gap-2 p-2 border-b bg-muted/30">
+                  {QUICK_EMOJIS.map(e => (
+                    <button key={e} onClick={(ev) => { ev.stopPropagation(); handleReact(contextMenu.message.id, e); setContextMenu(null); }} className="hover:scale-125 transition-transform text-lg">{e}</button>
+                  ))}
+                </div>
+                
+                {/* Опция скачивания в ПКМ меню (если это файл) */}
+                {contextMenu.message.content.match(/^\[FILE:(.+?):(.*?)\]([\s\S]*)$/) && (
+                  <button className="w-full px-4 py-2 text-left hover:bg-accent flex items-center gap-2" onClick={() => {
+                    const match = contextMenu.message.content.match(/^\[FILE:(.+?):(.*?)\]([\s\S]*)$/);
+                    if (match) downloadFile(match[1], match[2], match[3]);
+                    setContextMenu(null);
+                  }}>
+                    <Download className="h-4 w-4" /> 
+                    {contextMenu.message.content.match(/^\[FILE:(.+?):image/i) ? t('chat.saveImage') : t('chat.downloadFile')}
+                  </button>
+                )}
+
                 <button className="w-full px-4 py-2 text-left hover:bg-accent" onClick={() => { setReplyMsg(contextMenu.message); setContextMenu(null); }}>{t('chat.reply')}</button>
-                {/* Теперь редактировать можно только свои сообщения */}
-                {contextMenu.message.sender_id === currentUserId && (
+                
+                {/* Не разрешаем редактировать файлы, только текст */}
+                {contextMenu.message.sender_id === currentUserId && !contextMenu.message.content.startsWith('[FILE:') && (
                     <button className="w-full px-4 py-2 text-left hover:bg-accent" onClick={() => { setEditMsg(contextMenu.message); setContextMenu(null); }}>{t('chat.edit')}</button>
                 )}
+                
                 <button className="w-full px-4 py-2 text-left hover:bg-accent text-destructive" onClick={() => handleDelete(contextMenu.message.id)}>{t('chat.delete')}</button>
               </>
           )}

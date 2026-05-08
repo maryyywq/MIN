@@ -14,7 +14,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   useEffect(() => {
     const saved = localStorage.getItem('language') as Language;
-    if (saved && (saved === 'en' || saved === 'ru')) {
+    if (saved && Object.keys(translations).includes(saved)) {
       setLanguage(saved);
     }
   }, []);

@@ -12,6 +12,7 @@ import { AuthLayout } from '@/components/AuthLayout';
 import { NewChatDialog } from '@/components/NewChatDialog';
 import { CreateGroupDialog } from '@/components/CreateGroupDialog';
 import { ProfilePage } from '@/components/ProfilePage';
+import { AboutDialog } from '@/components/AboutDialog';
 import { ConnectionError } from '@/components/ConnectionError';
 import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/toast';
@@ -26,6 +27,9 @@ const LanguageSwitcher: React.FC = () => {
   const languages = [
     { code: 'en', label: 'English' },
     { code: 'ru', label: 'Русский' },
+    { code: 'be', label: 'Беларуская' },
+    { code: 'kk', label: 'Қазақша' },
+    { code: 'fr', label: 'Français' },
   ];
   return (
     <DropdownMenu>
@@ -34,7 +38,7 @@ const LanguageSwitcher: React.FC = () => {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {languages.map(lang => (
-          <DropdownMenuItem key={lang.code} onClick={() => setLanguage(lang.code as 'en' | 'ru')} className={language === lang.code ? 'bg-accent' : ''}>
+          <DropdownMenuItem key={lang.code} onClick={() => setLanguage(lang.code as any)} className={language === lang.code ? 'bg-accent font-semibold' : ''}>
             {lang.label}
           </DropdownMenuItem>
         ))}
@@ -56,9 +60,9 @@ const AppContent: React.FC = () => {
   const [isNewChatOpen, setIsNewChatOpen] = useState(false);
   const [isCreateGroupOpen, setIsCreateGroupOpen] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+  const [isAboutOpen, setIsAboutOpen] = useState(false); // Состояние для окна О приложении
   const [chatsRequested, setChatsRequested] = useState(false);
 
-  // --- Динамическое изменение заголовка вкладки ---
   useEffect(() => {
     if (!user) {
       document.title = `${authMode === 'login' ? t('auth.login') : t('auth.register')} | ${t('appName')}`;
@@ -84,7 +88,6 @@ const AppContent: React.FC = () => {
   const updateContactLastMessage = useCallback((username: string, newLastMessage?: { content: string; sentAt: string; deleted?: boolean }) => {
     setContacts(prev => {
       const updated = prev.map(c => c.username === username ? { ...c, lastMessage: newLastMessage } : c);
-      // Сортируем при обновлении
       return updated.sort((a, b) => {
         const timeA = a.lastMessage?.sentAt ? new Date(a.lastMessage.sentAt).getTime() : 0;
         const timeB = b.lastMessage?.sentAt ? new Date(b.lastMessage.sentAt).getTime() : 0;
@@ -129,6 +132,10 @@ const AppContent: React.FC = () => {
           }
         }
 
+        if (!isSystem && lastContent.startsWith('[FILE:')) {
+          lastContent = `📎 ${t('chat.attachment')}`;
+        }
+
         if (isMine && !c.last_deleted && !isSystem) {
           lastContent = `${t('chat.you')}: ${lastContent}`;
         }
@@ -145,7 +152,6 @@ const AppContent: React.FC = () => {
         };
       }));
 
-      // Сортировка: новые сообщения сверху
       processed.sort((a, b) => {
         const timeA = a.lastMessage?.sentAt ? new Date(a.lastMessage.sentAt).getTime() : 0;
         const timeB = b.lastMessage?.sentAt ? new Date(b.lastMessage.sentAt).getTime() : 0;
@@ -195,7 +201,9 @@ const AppContent: React.FC = () => {
   if (!user) {
     return (
       <AuthLayout title={authMode === 'login' ? t('auth.login') : t('auth.register')}>
-        <LanguageSwitcher />
+        <div className="absolute top-4 right-4">
+          <LanguageSwitcher />
+        </div>
         <AnimatePresence mode="wait">
           {authMode === 'login' ? (
             <motion.div key="login" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }}>
@@ -222,11 +230,19 @@ const AppContent: React.FC = () => {
   if (showProfile) return <ProfilePage onBack={handleProfileBack} />;
 
   return (
-    <div className="flex h-screen">
+    <div className="flex h-screen bg-background text-foreground">
       <div className="w-80 border-r flex flex-col bg-card">
         <div className="p-4 border-b space-y-3">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2"><h1 className="font-semibold">{t('appName')}</h1></div>
+            <div className="flex items-center gap-2">
+              {/* Кликабельное название "MIN" */}
+              <h1 
+                className="font-bold text-xl cursor-pointer hover:opacity-70 transition-opacity bg-gradient-to-r from-primary to-primary/60 bg-clip-text text-transparent"
+                onClick={() => setIsAboutOpen(true)}
+              >
+                {t('appName')}
+              </h1>
+            </div>
             <div className="flex items-center gap-1">
               <LanguageSwitcher />
               <Button variant="ghost" size="icon" onClick={() => setShowProfile(true)}><User className="h-5 w-5" /></Button>
@@ -250,7 +266,7 @@ const AppContent: React.FC = () => {
           />
         </div>
       </div>
-      <div className="flex-1 flex flex-col">
+      <div className="flex-1 flex flex-col relative">
         {selectedChat ? (
           <ChatArea
             key={selectedChat} 
@@ -261,12 +277,20 @@ const AppContent: React.FC = () => {
             updateContactLastMessage={updateContactLastMessage}
           />
         ) : (
-          <div className="flex-1 flex items-center justify-center text-muted-foreground"><p>{t('chat.selectChat')}</p></div>
+          <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground bg-muted/20">
+            <div className="w-24 h-24 mb-4 opacity-20 bg-primary/20 rounded-full flex items-center justify-center">
+              <img src="/vite.svg" alt="Logo" className="w-12 h-12 grayscale" />
+            </div>
+            <p className="text-lg">{t('chat.selectChat')}</p>
+          </div>
         )}
       </div>
+      
+      {/* Диалоги и модалки */}
       <NewChatDialog isOpen={isNewChatOpen} onClose={() => setIsNewChatOpen(false)} onChatCreated={(u) => { setSelectedChat(u); setTimeout(() => send('GET_CHATS'), 300); }} existingChats={contacts.map(c => c.username)} />
       <CreateGroupDialog isOpen={isCreateGroupOpen} onClose={() => setIsCreateGroupOpen(false)} onGroupCreated={(id, name) => { setSelectedChat(`g:${id}:${name}`); send('GET_CHATS'); }} />
-      <Toaster />
+      <AboutDialog isOpen={isAboutOpen} onClose={() => setIsAboutOpen(false)} />
+      <Toaster position="bottom-right" />
     </div>
   );
 };

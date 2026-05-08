@@ -151,10 +151,13 @@ void process_command(client_state_t *state, char *cmd) {
         char *login = strtok_r(NULL, " \t", &saveptr);
         char *pass = strtok_r(NULL, " \t", &saveptr);
         char *pubkey = strtok_r(NULL, "", &saveptr);
-        if (login && pass && db_register_user(state->db_conn, login, pass, pubkey)) 
+        if (login && pass && db_register_user(state->db_conn, login, pass, pubkey)) {
+            logger_write("[AUTH] New user registered successfully: '%s'", login);
             send_response(state, "OK", "Registration successful");
-        else 
+        } else {
+            logger_write("[AUTH] Registration failed for username: '%s'", login ? login : "UNKNOWN");
             send_response(state, "ERROR", "Registration failed");
+        }
     }
     else if (strcmp(token, "LOGIN") == 0) {
         char *login = strtok_r(NULL, " \t", &saveptr);
@@ -164,11 +167,15 @@ void process_command(client_state_t *state, char *cmd) {
             state->user_id = uid;
             strncpy(state->login, login, sizeof(state->login)-1);
             if (state->wsi) add_active_user(uid, state->wsi);
+            
+            logger_write("[AUTH] User %d ('%s') logged in successfully", uid, login);
+            
             char resp[16]; snprintf(resp, 16, "%d", uid);
             send_response(state, "OK", resp);
             char q[128]; snprintf(q, 128, "UPDATE users SET status = 'online' WHERE id = %d", uid);
             PQexec(state->db_conn, q);
         } else {
+            logger_write("[AUTH] Login failed for username: '%s' (Invalid credentials)", login ? login : "UNKNOWN");
             send_response(state, "ERROR", "Invalid credentials");
         }
     }
@@ -180,10 +187,13 @@ void process_command(client_state_t *state, char *cmd) {
             else if (strcmp(part, "AVATAR") == 0) avatar_b64 = strtok_r(NULL, "\"", &saveptr);
         }
         char *avatar_path = avatar_b64 ? save_avatar_to_file(state->user_id, "user", avatar_b64) : NULL;
-        if (db_update_profile(state->db_conn, state->user_id, display_name, avatar_path)) 
+        
+        if (db_update_profile(state->db_conn, state->user_id, display_name, avatar_path)) {
+            logger_write("[PROFILE] User %d ('%s') updated their profile", state->user_id, state->login);
             send_response(state, "OK", "Profile updated");
-        else 
+        } else {
             send_response(state, "ERROR", "Update failed");
+        }
         if (avatar_path) free(avatar_path);
     }
     else if (strcmp(token, "SEND") == 0) {
@@ -205,6 +215,7 @@ void process_command(client_state_t *state, char *cmd) {
         int rid = db_get_user_id(state->db_conn, recipient);
         int mid = db_save_private_message(state->db_conn, state->user_id, rid, content, reply_id);
         if (mid > 0) {
+            logger_write("[CHAT] User %d ('%s') sent private msg ID %d to User %d ('%s')", state->user_id, state->login, mid, rid, recipient);
             char r[16]; snprintf(r, 16, "%d", mid); send_response(state, "SENT", r);
             struct lws *owsi = get_wsi_by_user_id(rid);
             if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "NEW_MESSAGE", state->login);
@@ -223,8 +234,8 @@ void process_command(client_state_t *state, char *cmd) {
             PQclear(cr);
             if (is_del) { send_response(state, "ERROR", "Already deleted"); return; }
             
-            // ИСПРАВЛЕНИЕ 1: Теперь нет проверки (auth == state->user_id) - можно удалять любые!
             if (db_delete_message_any(state->db_conn, msg_id)) {
+                logger_write("[MSG_EDIT] User %d ('%s') deleted message ID %d", state->user_id, state->login, msg_id);
                 send_response(state, "OK", "Deleted");
                 broadcast_message_update(state->db_conn, msg_id, state->user_id);
             } else {
@@ -239,6 +250,7 @@ void process_command(client_state_t *state, char *cmd) {
         if (!new_content) new_content = "";
 
         if (db_edit_message(state->db_conn, msg_id, state->user_id, new_content)) {
+            logger_write("[MSG_EDIT] User %d ('%s') edited message ID %d", state->user_id, state->login, msg_id);
             send_response(state, "OK", "Edited");
             broadcast_message_update(state->db_conn, msg_id, state->user_id);
         } else send_response(state, "ERROR", "Failed");
@@ -252,10 +264,12 @@ void process_command(client_state_t *state, char *cmd) {
             else if (strcmp(part, "AVATAR") == 0) avatar_b64 = strtok_r(NULL, "\"", &saveptr);
         }
         char *avatar_path = avatar_b64 ? save_avatar_to_file(gid, "group", avatar_b64) : NULL;
-        if (db_update_group_info(state->db_conn, gid, new_name, avatar_path)) 
+        if (db_update_group_info(state->db_conn, gid, new_name, avatar_path)) {
+            logger_write("[GROUP] User %d ('%s') updated group ID %d info", state->user_id, state->login, gid);
             send_response(state, "OK", "Group updated");
-        else 
+        } else {
             send_response(state, "ERROR", "Update failed");
+        }
         if (avatar_path) free(avatar_path);
     }
     else if (strcmp(token, "CREATE_GROUP") == 0) {
@@ -267,6 +281,7 @@ void process_command(client_state_t *state, char *cmd) {
         int gid = db_create_group(state->db_conn, name, state->user_id);
         if (gid > 0) { 
             db_add_group_member(state->db_conn, gid, state->user_id); 
+            logger_write("[GROUP] User %d ('%s') created new group ID %d ('%s')", state->user_id, state->login, gid, name);
             char resp[32]; snprintf(resp, 32, "%d", gid); 
             send_response(state, "OK", resp); 
         }
@@ -290,6 +305,7 @@ void process_command(client_state_t *state, char *cmd) {
         
         int mid = db_save_group_message(state->db_conn, gid, state->user_id, content, reply_id);
         if (mid > 0) {
+            logger_write("[CHAT] User %d ('%s') sent group msg ID %d to Group %d", state->user_id, state->login, mid, gid);
             char r[16]; snprintf(r, 16, "%d", mid); send_response(state, "GROUP_MESSAGE_SENT", r);
             char *m_json = db_get_group_members(state->db_conn, gid);
             if (m_json) {
@@ -314,6 +330,68 @@ void process_command(client_state_t *state, char *cmd) {
             }
         }
     }
+    else if (strcmp(token, "REACT") == 0) {
+        if (state->user_id == 0) return;
+        int msg_id = atoi(strtok_r(NULL, " ", &saveptr));
+        char *emoji = strtok_r(NULL, "", &saveptr);
+        
+        if (msg_id > 0 && emoji && strlen(emoji) > 0) {
+            if (db_toggle_reaction(state->db_conn, msg_id, state->user_id, emoji)) {
+                logger_write("[REACTION] User %d ('%s') toggled reaction '%s' on msg ID %d", state->user_id, state->login, emoji, msg_id);
+                send_response(state, "OK", "Reaction updated");
+                broadcast_message_update(state->db_conn, msg_id, state->user_id);
+            } else {
+                send_response(state, "ERROR", "Failed to toggle reaction");
+            }
+        }
+    }
+    else if (strcmp(token, "GET_GROUP_MEMBERS") == 0) {
+        int gid = atoi(strtok_r(NULL, " ", &saveptr));
+        char q[512];
+        snprintf(q, 512, "SELECT COALESCE(json_agg(json_build_object('id', u.id, 'username', u.username, 'display_name', u.display_name, 'avatar_url', u.avatar_url, 'role', gm.role))::text, '[]') FROM group_members gm JOIN users u ON gm.user_id = u.id WHERE gm.group_id = %d", gid);
+        PGresult *res = PQexec(state->db_conn, q);
+        if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) {
+            send_response(state, "GROUP_MEMBERS", PQgetvalue(res, 0, 0));
+        }
+        PQclear(res);
+    }
+    else if (strcmp(token, "ADD_GROUP_MEMBER") == 0) {
+        if (state->user_id == 0) return;
+        int gid = atoi(strtok_r(NULL, " ", &saveptr));
+        char *username = strtok_r(NULL, " ", &saveptr);
+        char *enc_key = strtok_r(NULL, "", &saveptr);
+        
+        int uid = db_get_user_id(state->db_conn, username);
+        if (uid > 0 && enc_key) {
+            if (db_add_group_member_with_key(state->db_conn, gid, uid, enc_key)) {
+                logger_write("[GROUP] User %d ('%s') added User %d ('%s') to Group %d", state->user_id, state->login, uid, username, gid);
+                send_response(state, "OK", "Member added");
+                struct lws *owsi = get_wsi_by_user_id(uid);
+                if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "NEW_CHAT", "");
+            } else send_response(state, "ERROR", "Failed to add member");
+        } else send_response(state, "ERROR", "User not found or key missing");
+    }
+    else if (strcmp(token, "REMOVE_GROUP_MEMBER") == 0 || strcmp(token, "LEAVE_GROUP") == 0) {
+        if (state->user_id == 0) return;
+        int gid = atoi(strtok_r(NULL, " ", &saveptr));
+        int target_uid = state->user_id; 
+        
+        if (strcmp(token, "REMOVE_GROUP_MEMBER") == 0) {
+            char *username = strtok_r(NULL, " ", &saveptr);
+            target_uid = db_get_user_id(state->db_conn, username);
+        }
+
+        if (target_uid > 0 && db_remove_group_member(state->db_conn, gid, target_uid)) {
+            if (target_uid == state->user_id) {
+                logger_write("[GROUP] User %d ('%s') LEFT Group %d", state->user_id, state->login, gid);
+            } else {
+                logger_write("[GROUP] User %d ('%s') REMOVED User %d from Group %d", state->user_id, state->login, target_uid, gid);
+            }
+            send_response(state, "OK", "Member removed");
+            struct lws *owsi = get_wsi_by_user_id(target_uid);
+            if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "NEW_CHAT", "");
+        } else send_response(state, "ERROR", "Failed to remove member");
+    }
     else if (strcmp(token, "GET_CHATS") == 0) {
         char *json = db_get_chats(state->db_conn, state->user_id);
         send_response(state, "CHATS", json);
@@ -329,7 +407,6 @@ void process_command(client_state_t *state, char *cmd) {
         char *other = strtok_r(NULL, " \t", &saveptr);
         int other_id = db_get_user_id(state->db_conn, other);
         
-        // ИСПРАВЛЕНИЕ 4: Отправляем собеседнику сигнал NEW_CHAT, чтобы у него обновился список
         if (other_id > 0 && other_id != state->user_id) {
             struct lws *owsi = get_wsi_by_user_id(other_id);
             if (owsi) {
@@ -353,50 +430,6 @@ void process_command(client_state_t *state, char *cmd) {
         send_response(state, "PROFILE", json);
         if (json) free(json);
     }
-    else if (strcmp(token, "GET_GROUP_MEMBERS") == 0) {
-        int gid = atoi(strtok_r(NULL, " ", &saveptr));
-        char q[512];
-        snprintf(q, 512, "SELECT COALESCE(json_agg(json_build_object('id', u.id, 'username', u.username, 'display_name', u.display_name, 'avatar_url', u.avatar_url, 'role', gm.role))::text, '[]') FROM group_members gm JOIN users u ON gm.user_id = u.id WHERE gm.group_id = %d", gid);
-        PGresult *res = PQexec(state->db_conn, q);
-        if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) {
-            send_response(state, "GROUP_MEMBERS", PQgetvalue(res, 0, 0));
-        }
-        PQclear(res);
-    }
-    else if (strcmp(token, "ADD_GROUP_MEMBER") == 0) {
-        if (state->user_id == 0) return;
-        int gid = atoi(strtok_r(NULL, " ", &saveptr));
-        char *username = strtok_r(NULL, " ", &saveptr);
-        char *enc_key = strtok_r(NULL, "", &saveptr);
-        
-        int uid = db_get_user_id(state->db_conn, username);
-        if (uid > 0 && enc_key) {
-            if (db_add_group_member_with_key(state->db_conn, gid, uid, enc_key)) {
-                send_response(state, "OK", "Member added");
-                // Посылаем сигнал новому юзеру, чтобы чат появился у него в списке
-                struct lws *owsi = get_wsi_by_user_id(uid);
-                if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "NEW_CHAT", "");
-            } else send_response(state, "ERROR", "Failed to add member");
-        } else send_response(state, "ERROR", "User not found or key missing");
-    }
-    else if (strcmp(token, "REMOVE_GROUP_MEMBER") == 0 || strcmp(token, "LEAVE_GROUP") == 0) {
-        if (state->user_id == 0) return;
-        int gid = atoi(strtok_r(NULL, " ", &saveptr));
-        int target_uid = state->user_id; // По умолчанию выходим сами
-        
-        if (strcmp(token, "REMOVE_GROUP_MEMBER") == 0) {
-            char *username = strtok_r(NULL, " ", &saveptr);
-            target_uid = db_get_user_id(state->db_conn, username);
-        }
-
-        if (target_uid > 0 && db_remove_group_member(state->db_conn, gid, target_uid)) {
-            send_response(state, "OK", "Member removed");
-            // Уведомляем удаленного, чтобы чат исчез
-            struct lws *owsi = get_wsi_by_user_id(target_uid);
-            if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "NEW_CHAT", "");
-        } else send_response(state, "ERROR", "Failed to remove member");
-    }
-
     else if (strcmp(token, "EXIT") == 0) {
         send_response(state, "BYE", "Goodbye");
     }

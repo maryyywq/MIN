@@ -1,8 +1,9 @@
 import React, { createContext, useContext, useCallback } from 'react';
 import { useWebSocket, type MessageHandler } from '../hooks/useWebSocket';
+import { config } from '@/config'; // <-- ИМПОРТ КОНФИГА
 
-// ИЗМЕНЕНО: wss:// вместо ws://
-const WS_URL = 'wss://localhost:8081';
+// Используем URL из конфига
+const WS_URL = config.WS_URL;
 
 interface SocketContextValue {
   isConnected: boolean;
