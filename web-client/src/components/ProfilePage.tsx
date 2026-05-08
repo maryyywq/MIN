@@ -50,7 +50,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
     },
   });
 
-  // При изменении user обновляем форму
   useEffect(() => {
     if (user) {
       profileForm.reset({

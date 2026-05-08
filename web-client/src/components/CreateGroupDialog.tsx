@@ -106,14 +106,14 @@ export const CreateGroupDialog: React.FC<CreateGroupDialogProps> = ({ isOpen, on
         const handler = (payload: string) => {
           const gid = parseInt(payload);
           if (!isNaN(gid)) {
-            off('OK', handler); // Сразу удаляем этот конкретный обработчик!
+            off('OK', handler); 
             resolve(gid);
           }
         };
         on('OK', handler);
         send(`CREATE_GROUP ${groupName}`);
         setTimeout(() => {
-          off('OK', handler); // Удаляем по таймауту
+          off('OK', handler);
           reject(new Error('Timeout'));
         }, 5000);
       });

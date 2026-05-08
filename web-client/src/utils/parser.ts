@@ -15,7 +15,6 @@ export function parseServerMessage(raw: string): ServerResponse {
   }
   const status = trimmed.slice(0, spaceIndex);
   const rest = trimmed.slice(spaceIndex + 1).trim();
-  // Если оставшаяся часть начинается с '{' или '[', это JSON payload
   if (rest.startsWith('{') || rest.startsWith('[')) {
     return { status, payload: rest, multiline: undefined };
   }

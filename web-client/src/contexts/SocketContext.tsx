@@ -2,7 +2,7 @@ import React, { createContext, useContext, useCallback } from 'react';
 import { useWebSocket, type MessageHandler } from '../hooks/useWebSocket';
 import { config } from '@/config';
 
-const WS_URL = config.WS_URL; // Берем URL из конфига .env
+const WS_URL = config.WS_URL;
 
 interface SocketContextValue {
   isConnected: boolean;

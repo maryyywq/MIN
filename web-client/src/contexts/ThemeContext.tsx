@@ -13,14 +13,12 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [theme, setTheme] = useState<Theme>('light');
 
   useEffect(() => {
-    // Проверяем, есть ли сохраненная тема
     const saved = localStorage.getItem('theme') as Theme;
     if (saved) {
       setTheme(saved);
       if (saved === 'dark') document.documentElement.classList.add('dark');
       else document.documentElement.classList.remove('dark');
     } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      // Иначе используем системную тему
       setTheme('dark');
       document.documentElement.classList.add('dark');
     }

@@ -25,7 +25,7 @@ export const RegisterForm: React.FC = () => {
     try {
       await register(username, password);
     } catch (err) {
-      // ошибка обработана в AuthContext
+      
     } finally {
       setLoading(false);
     }

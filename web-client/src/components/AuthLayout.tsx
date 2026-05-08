@@ -4,7 +4,7 @@ import { useLanguage } from '@/i18n/LanguageContext';
 
 interface AuthLayoutProps {
   children: React.ReactNode;
-  title: string;        // основной текст (например, "Вход" или "Регистрация")
+  title: string;        
 }
 
 export const AuthLayout: React.FC<AuthLayoutProps> = ({ children, title }) => {

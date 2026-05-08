@@ -14,7 +14,7 @@ export interface Message {
   sent_at: string;
   edited_at?: string;
   deleted: boolean;
-  reply_to_id?: number; // Поле для ответов
+  reply_to_id?: number;
   sender_login?: string;
   sender_name?: string;
   sender_avatar?: string;

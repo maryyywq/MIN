@@ -59,7 +59,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => { off('PROFILE', handleProfile); off('BYE', handleBye); };
   }, [on, off]);
 
-  // ИСПРАВЛЕНО: Теперь возвращает Promise, который резолвится при ОК и реджектится при ERROR
   const login = (username: string, password: string, remember = true): Promise<void> => {
     return new Promise((resolve, reject) => {
       const handleOk = (payload: string) => {

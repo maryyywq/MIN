@@ -16,7 +16,7 @@ interface MessageInputProps {
   onReplyClick?: () => void;
 }
 
-const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20 MB Лимит (сервер настроен на 25 MB)
+const MAX_FILE_SIZE = 20 * 1024 * 1024; 
 
 export const MessageInput: React.FC<MessageInputProps> = ({ onSend, disabled, editMsg, replyMsg, onCancelEdit, onReplyClick }) => {
   const [text, setText] = useState('');
@@ -28,7 +28,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSend, disabled, ed
   useEffect(() => {
     if (editMsg) {
       if (editMsg.content.startsWith('[E2E_FILE:')) {
-        toast.error("Нельзя редактировать файлы");
+        toast.error("Not allowed to edit files");
         if (onCancelEdit) onCancelEdit();
         return;
       }
@@ -51,7 +51,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSend, disabled, ed
     if (!file) return;
 
     if (file.size > MAX_FILE_SIZE) {
-      toast.error(t('chat.fileTooLarge') || 'Файл слишком большой. Максимум 20 МБ');
+      toast.error(t('chat.fileTooLarge') || 'File is too big. Max 20 MB');
       return;
     }
 

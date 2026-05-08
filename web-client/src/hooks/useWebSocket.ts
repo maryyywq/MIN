@@ -6,7 +6,6 @@ export type MessageHandler = (payload: string, multiline?: string) => void;
 export function useWebSocket(url: string) {
   const [isConnected, setIsConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
-  // Используем Set, чтобы хранить НЕСКОЛЬКО обработчиков для одного статуса
   const handlersRef = useRef<Map<string, Set<MessageHandler>>>(new Map());
   const bufferRef = useRef<string>(''); 
 
@@ -37,7 +36,6 @@ export function useWebSocket(url: string) {
         
         const handlers = handlersRef.current.get(parsed.status);
         if (handlers) {
-          // Вызываем ВСЕ зарегистрированные функции для этого статуса
           handlers.forEach(handler => handler(parsed.payload, parsed.multiline));
         }
       }
@@ -69,7 +67,7 @@ export function useWebSocket(url: string) {
         handlersRef.current.delete(status);
       }
     } else {
-      handlersRef.current.delete(status); // Очистка всего (если не указали конкретный)
+      handlersRef.current.delete(status); 
     }
   };
 

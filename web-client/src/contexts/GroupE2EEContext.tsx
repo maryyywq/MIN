@@ -55,7 +55,6 @@ export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const promise = new Promise<string | null>((resolve) => {
             const handler = async (payload: string) => {
                 try {
-                    // Если сервер прислал пустой JSON или ERROR
                     if (!payload || payload === '{}' || payload.startsWith('ERROR')) {
                         resolve(null);
                         return;
@@ -83,7 +82,6 @@ export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                         return;
                     }
 
-                    // Используем асимметричную расшифровку (Box Seal)
                     const decrypted = sodium.crypto_box_seal_open(
                         sodium.from_base64(encryptedKey),
                         sodium.from_base64(publicKey),

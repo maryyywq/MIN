@@ -19,7 +19,6 @@ import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/toast';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { motion, AnimatePresence } from 'framer-motion';
-// ИСПРАВЛЕНИЕ: Добавили MessageCircle для красивой иконки в центре
 import { Globe, UserPlus, User, LogOut, Users, Moon, Sun, MessageCircle } from 'lucide-react';
 import { e2ee } from '@/services/e2ee';
 import { getServerUrl } from '@/lib/utils';

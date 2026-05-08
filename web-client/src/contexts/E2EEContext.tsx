@@ -40,7 +40,7 @@ export const E2EEProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     on('PUBLIC_KEY', handlePublicKey);
-    return () => off('PUBLIC_KEY', handlePublicKey); // <--- ПЕРЕДАЕМ HANDLER
+    return () => off('PUBLIC_KEY', handlePublicKey);
   }, [on, off]);
 
   const generateKeys = async () => {

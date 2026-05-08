@@ -25,13 +25,12 @@ export const LoginForm: React.FC = () => {
     try {
       await login(username, password);
     } catch (err) {
-      // ошибка уже отображается через error
+      
     } finally {
       setLoading(false);
     }
   };
 
-  // Определяем локализованный текст ошибки
   const getLocalizedError = () => {
     if (!error) return null;
     if (error.includes('Invalid credentials') || error.includes('Неверные')) {

@@ -1,16 +1,6 @@
 import sodium from 'libsodium-wrappers';
 import { e2ee } from './e2ee';
 
-const ALGORITHM = 'xchacha20poly1305';
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-    return btoa(String.fromCharCode(...new Uint8Array(buffer)));
-}
-
-function base64ToArrayBuffer(base64: string): ArrayBuffer {
-    return Uint8Array.from(atob(base64), c => c.charCodeAt(0)).buffer;
-}
-
 export async function generateGroupKey(): Promise<string> {
     await sodium.ready;
     const key = sodium.crypto_secretstream_xchacha20poly1305_keygen();
@@ -18,22 +8,19 @@ export async function generateGroupKey(): Promise<string> {
 }
 
 export async function encryptGroupKeyForUser(groupKeyBase64: string, recipientPublicKeyBase64: string): Promise<string> {
-    // групповой ключ шифруем через E2EE (асимметричным ключом)
     return e2ee.encryptMessage(groupKeyBase64, recipientPublicKeyBase64);
 }
 
 export async function decryptGroupKeyDirect(encryptedBase64: string, privateKeyBase64: string): Promise<string> {
     await sodium.ready;
     const privateKey = sodium.from_base64(privateKeyBase64);
-    const publicKey = sodium.from_base64(e2ee.getPublicKey()!); // получаем наш публичный?
-    // Здесь нужна собственная расшифровка, используя crypto_box_seal_open или аналогично.
-    // Так как у нас e2ee.encryptMessage использует crypto_box_easy, то расшифровка – crypto_box_open_easy.
+    const publicKey = sodium.from_base64(e2ee.getPublicKey()!); 
     const combined = sodium.from_base64(encryptedBase64);
     const nonce = combined.slice(0, sodium.crypto_box_NONCEBYTES);
     const ciphertext = combined.slice(sodium.crypto_box_NONCEBYTES);
     const decrypted = sodium.crypto_box_open_easy(
         ciphertext, nonce,
-        sodium.from_base64(recipientPublicKeyBase64 || ''), // но нам нужен публичный отправителя?
+        sodium.from_base64(recipientPublicKeyBase64 || ''), 
         privateKey
     );
     return sodium.to_string(decrypted);

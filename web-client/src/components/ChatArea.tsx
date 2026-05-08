@@ -37,13 +37,10 @@ interface ChatAreaProps {
 }
 
 const PLAINTEXT_CACHE_PREFIX = 'plaintext_';
-// ИСПРАВЛЕНИЕ: Добавлены новые эмодзи
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥', '💩', '🖕'];
 
-// Глобальный кэш для расшифрованных картинок (чтобы они не грузились заново при переключении чатов)
 const decryptedImagesCache = new Map<number, string>();
 
-// --- НОВЫЙ КОМПОНЕНТ ДЛЯ АВТОМАТИЧЕСКОЙ РАСШИФРОВКИ КАРТИНОК ---
 const AutoDecryptImage: React.FC<{ filename: string; encryptedBase64: string; keyBase64: string; nonceBase64: string; msgId: number }> = ({ filename, encryptedBase64, keyBase64, nonceBase64, msgId }) => {
   const [src, setSrc] = useState<string | null>(decryptedImagesCache.get(msgId) || null);
 
@@ -83,7 +80,6 @@ const AutoDecryptImage: React.FC<{ filename: string; encryptedBase64: string; ke
     />
   );
 };
-// --------------------------------------------------------------
 
 export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, contacts }) => {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -353,10 +349,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
       const sizeMB = (parseInt(sizeStr) / (1024 * 1024)).toFixed(2);
 
       if (mimeType.startsWith('image/')) {
-        // ИСПРАВЛЕНИЕ: Автоматически расшифровываем и показываем картинку
         return <AutoDecryptImage filename={filename} encryptedBase64={encryptedBase64} keyBase64={key} nonceBase64={nonce} msgId={msgId} />;
       } else {
-        // Для остальных файлов показываем плашку "Скачать"
         const handleDecryptAndDownload = async (e: React.MouseEvent) => {
           e.stopPropagation();
           const toastId = toast.loading("Расшифровка файла...");

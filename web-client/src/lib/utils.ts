@@ -17,7 +17,6 @@ export function debounce<T extends (...args: any[]) => any>(
   };
 }
 
-// Преобразует относительные пути в абсолютные
 export function getServerUrl(path: string | null | undefined): string | undefined {
   if (!path) return undefined;
   if (path.startsWith('http') || path.startsWith('data:image')) return path;

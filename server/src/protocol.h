@@ -4,20 +4,45 @@
 #include <libpq-fe.h>
 #include <libwebsockets.h>
 
+/*
+ * Client State Structure
+ * Holds all necessary information for an active connection.
+ * This structure is designed to be protocol-agnostic, supporting both
+ * raw TCP sockets (via 'fd') and Secure WebSockets (via 'wsi').
+ */
 typedef struct client_state {
-    int fd;
-    struct lws *wsi;
-    int user_id;
-    char login[64];
-    PGconn *db_conn;
-    char *ws_buffer;          // динамический буфер для WebSocket
-    size_t ws_buffer_len;
-    size_t ws_buffer_capacity;
+    int fd;                     // File descriptor for legacy raw TCP connections
+    struct lws *wsi;            // Libwebsockets instance pointer for WSS connections
+    int user_id;                // Database ID of the authenticated user (0 if guest)
+    char login[64];             // Username of the authenticated user
+    PGconn *db_conn;            // Dedicated PostgreSQL connection for this client
+    
+    char *ws_buffer;            // Dynamic buffer for accumulating fragmented WebSocket frames
+    size_t ws_buffer_len;       // Current length of the data inside ws_buffer
+    size_t ws_buffer_capacity;  // Total allocated memory size for ws_buffer
 } client_state_t;
 
+/*
+ * Main Command Router
+ * Parses the incoming text command from the client, identifies the requested 
+ * action (e.g., LOGIN, SEND, CREATE_GROUP), interacts with the database, 
+ * and sends the appropriate response back to the client.
+ * Modifies the input 'cmd' string in place during tokenization.
+ */
 void process_command(client_state_t *state, char *cmd);
+
+/*
+ * Response Formatter and Sender
+ * Formats a status and an optional message into a single string (e.g., "OK Success\n")
+ * and writes it to the appropriate client stream (TCP or WebSocket).
+ */
 void send_response(client_state_t *state, const char *status, const char *message);
-void send_multiline(client_state_t *state, const char *data);
+
+/*
+ * TCP Client Handler
+ * The entry point for threads managing raw TCP connections.
+ * It initializes the client state, handles the receive loop, and cleans up upon disconnect.
+ */
 void* handle_client(void *arg);
 
 #endif

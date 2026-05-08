@@ -1,0 +1,6 @@
+*.o
+config.conf
+server.log
+server
+*.pem
+uploads/*
