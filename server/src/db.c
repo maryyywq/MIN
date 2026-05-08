@@ -138,7 +138,7 @@ int db_get_user_id(PGconn *conn, const char *login) {
 int db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const char *content, int reply_to_id) {
     const char *params[5];
     char s_id[12], cid_s[12], rt_id[12];
-    int chat_id = db_get_private_chat_id(conn, sender_id, recipient_id);
+    int chat_id = db_create_private_chat_if_not_exists(conn, sender_id, recipient_id);
 
     sprintf(s_id, "%d", sender_id);
     sprintf(cid_s, "%d", chat_id);

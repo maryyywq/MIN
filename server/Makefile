@@ -4,9 +4,16 @@ LDFLAGS = -lpq -lpthread -lcrypt -lwebsockets -lsodium
 
 SRCDIR = src
 OBJDIR = obj
-SOURCES = $(wildcard $(SRCDIR)/*.c)
+
+# Main server sources
+SOURCES = $(filter-out $(SRCDIR)/tests.c, $(wildcard $(SRCDIR)/*.c))
 OBJECTS = $(patsubst $(SRCDIR)/%.c, $(OBJDIR)/%.o, $(SOURCES))
 TARGET = server
+
+# Test suite sources (exclude main.c)
+TEST_SOURCES = $(filter-out $(SRCDIR)/main.c, $(SOURCES))
+TEST_OBJECTS = $(patsubst $(SRCDIR)/%.c, $(OBJDIR)/%.o, $(TEST_SOURCES))
+TEST_TARGET = run_tests
 
 all: $(TARGET)
 
@@ -19,7 +26,12 @@ $(OBJDIR)/%.o: $(SRCDIR)/%.c | $(OBJDIR)
 $(OBJDIR):
 	mkdir -p $(OBJDIR)
 
-clean:
-	rm -rf $(OBJDIR) $(TARGET)
+# Testing target
+test: $(TEST_OBJECTS) $(SRCDIR)/tests.c
+	$(CC) $(CFLAGS) $(TEST_OBJECTS) $(SRCDIR)/tests.c -o $(TEST_TARGET) $(LDFLAGS)
+	./$(TEST_TARGET)
 
-.PHONY: all clean
+clean:
+	rm -rf $(OBJDIR) $(TARGET) $(TEST_TARGET)
+
+.PHONY: all clean test

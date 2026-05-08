@@ -2,5 +2,6 @@
 config.conf
 server.log
 server
+run_tests
 *.pem
 uploads/*
