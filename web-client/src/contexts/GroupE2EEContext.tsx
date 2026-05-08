@@ -81,17 +81,18 @@ export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                         resolve(null);
                         return;
                     }
-
+                    
                     const decrypted = sodium.crypto_box_seal_open(
                         sodium.from_base64(encryptedKey),
                         sodium.from_base64(publicKey),
                         sodium.from_base64(privateKey)
                     );
+                    
                     const keyBase64 = sodium.to_base64(decrypted);
                     saveGroupKeyLocally(groupId, keyBase64);
                     resolve(keyBase64);
                 } catch (error) {
-                    console.error('Failed to decrypt group key:', error);
+                    console.warn('Failed to decrypt group key (maybe wrong account?). Displaying as encrypted.');
                     resolve(null);
                 } finally {
                     off('GROUP_KEYS', handler);
@@ -128,7 +129,7 @@ export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const pubKeyBytes = sodium.from_base64(pubKeyBase64);
             const encrypted = sodium.crypto_box_seal(keyBytes, pubKeyBytes);
             const encKeyBase64 = sodium.to_base64(encrypted);
-            send(`INVITE_TO_GROUP ${groupId} ${username} ${encKeyBase64}`);
+            send(`ADD_GROUP_MEMBER ${groupId} ${username} ${encKeyBase64}`);
         }
         return keyBase64;
     }, [send, getPublicKeyForUser, saveGroupKeyLocally]);
@@ -137,25 +138,33 @@ export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await sodium.ready;
         const key = await getGroupKey(groupId);
         if (!key) throw new Error('No group key');
+        
         const keyBytes = sodium.from_base64(key);
         const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
         const ciphertext = sodium.crypto_secretbox_easy(plaintext, nonce, keyBytes);
         const combined = new Uint8Array(nonce.length + ciphertext.length);
         combined.set(nonce, 0);
         combined.set(ciphertext, nonce.length);
+        
         return sodium.to_base64(combined);
     }, [getGroupKey]);
 
     const decryptGroupMessage = useCallback(async (groupId: number, encryptedBase64: string): Promise<string> => {
         await sodium.ready;
         const key = await getGroupKey(groupId);
-        if (!key) throw new Error('No group key');
-        const keyBytes = sodium.from_base64(key);
-        const combined = sodium.from_base64(encryptedBase64);
-        const nonce = combined.slice(0, sodium.crypto_secretbox_NONCEBYTES);
-        const ciphertext = combined.slice(sodium.crypto_secretbox_NONCEBYTES);
-        const plain = sodium.crypto_secretbox_open_easy(ciphertext, nonce, keyBytes);
-        return sodium.to_string(plain);
+        
+        if (!key) return encryptedBase64;
+        
+        try {
+            const keyBytes = sodium.from_base64(key);
+            const combined = sodium.from_base64(encryptedBase64);
+            const nonce = combined.slice(0, sodium.crypto_secretbox_NONCEBYTES);
+            const ciphertext = combined.slice(sodium.crypto_secretbox_NONCEBYTES);
+            const plain = sodium.crypto_secretbox_open_easy(ciphertext, nonce, keyBytes);
+            return sodium.to_string(plain);
+        } catch (e) {
+            return encryptedBase64;
+        }
     }, [getGroupKey]);
 
     return (

@@ -81,6 +81,16 @@ char* save_avatar_to_file(int id, const char* prefix, const char* base64_data) {
     return url;
 }
 
+static void notify_user_if_online(int user_id, const char *status, const char *message) {
+    struct lws *owsi = get_wsi_by_user_id(user_id);
+    if (owsi) {
+        client_state_t *target_state = (client_state_t *)lws_wsi_user(owsi);
+        if (target_state) {
+            send_response(target_state, status, message);
+        }
+    }
+}
+
 /*
  * Notifies all relevant clients that a specific message has been updated.
  * Used when a message is edited, deleted, or receives a new reaction.
@@ -108,8 +118,7 @@ void broadcast_message_update(PGconn *db, int msg_id, int sender_id) {
         snprintf(query, 256, "SELECT CASE WHEN user1_id = %d THEN user2_id ELSE user1_id END FROM private_chats WHERE id = %d", sender_id, cid);
         PGresult *res2 = PQexec(db, query);
         if (PQresultStatus(res2) == PGRES_TUPLES_OK && PQntuples(res2) > 0) {
-            struct lws *owsi = get_wsi_by_user_id(atoi(PQgetvalue(res2, 0, 0)));
-            if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "MESSAGE_UPDATED", notif);
+            notify_user_if_online(atoi(PQgetvalue(res2, 0, 0)), "MESSAGE_UPDATED", notif);
         }
         PQclear(res2);
     } else {
@@ -120,8 +129,7 @@ void broadcast_message_update(PGconn *db, int msg_id, int sender_id) {
                 if (isdigit(*p)) {
                     int uid = atoi(p);
                     if (uid != sender_id) {
-                        struct lws *owsi = get_wsi_by_user_id(uid);
-                        if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "MESSAGE_UPDATED", notif);
+                        notify_user_if_online(uid, "MESSAGE_UPDATED", notif);
                     }
                     while (isdigit(*p)) p++;
                 } else p++;
@@ -315,8 +323,7 @@ void process_command(client_state_t *state, char *cmd) {
             send_response(state, "SENT", r);
             
             // Push notification to the recipient if they are online
-            struct lws *owsi = get_wsi_by_user_id(rid);
-            if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "NEW_MESSAGE", state->login);
+            notify_user_if_online(rid, "NEW_MESSAGE", state->login);
         }
     }
     
@@ -426,14 +433,8 @@ void process_command(client_state_t *state, char *cmd) {
                     if (isdigit(*p)) {
                         int uid = atoi(p);
                         if (uid != state->user_id) {
-                            struct lws *owsi = get_wsi_by_user_id(uid);
-                            if (owsi) {
-                                size_t n_len = strlen(content) + 128;
-                                char *n = malloc(n_len);
-                                snprintf(n, n_len, "%d %s %s", gid, state->login, content);
-                                send_response((client_state_t*)lws_wsi_user(owsi), "GROUP_NEW_MESSAGE", n);
-                                free(n);
-                            }
+                            char n[128]; snprintf(n, sizeof(n), "%d %s", gid, state->login);
+                            notify_user_if_online(uid, "GROUP_NEW_MESSAGE", n);
                         }
                         while (isdigit(*p)) p++;
                     } else p++;
@@ -480,8 +481,7 @@ void process_command(client_state_t *state, char *cmd) {
             if (db_add_group_member_with_key(state->db_conn, gid, uid, enc_key)) {
                 logger_write("[GROUP] User %d ('%s') added User %d ('%s') to Group %d", state->user_id, state->login, uid, username, gid);
                 send_response(state, "OK", "Member added");
-                struct lws *owsi = get_wsi_by_user_id(uid);
-                if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "NEW_CHAT", "");
+                notify_user_if_online(uid, "NEW_CHAT", "");
             } else {
                 send_response(state, "ERROR", "Failed to add member");
             }
@@ -506,8 +506,7 @@ void process_command(client_state_t *state, char *cmd) {
                 logger_write("[GROUP] User %d ('%s') REMOVED User %d from Group %d", state->user_id, state->login, target_uid, gid);
             }
             send_response(state, "OK", "Member removed");
-            struct lws *owsi = get_wsi_by_user_id(target_uid);
-            if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "NEW_CHAT", "");
+            notify_user_if_online(target_uid, "NEW_CHAT", "");
         } else {
             send_response(state, "ERROR", "Failed to remove member");
         }
@@ -531,8 +530,7 @@ void process_command(client_state_t *state, char *cmd) {
         
         // Push event so the peer's chat list updates to reflect the new chat
         if (other_id > 0 && other_id != state->user_id) {
-            struct lws *owsi = get_wsi_by_user_id(other_id);
-            if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "NEW_CHAT", "");
+            notify_user_if_online(other_id, "NEW_CHAT", "");
         }
 
         char *json = db_get_private_history(state->db_conn, state->user_id, other_id, 50);

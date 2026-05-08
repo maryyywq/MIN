@@ -32,14 +32,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const applyProfileJson = (jsonStr: string) => {
     try {
       const profile = JSON.parse(jsonStr);
-      setUser(prev => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          displayName: profile.display_name,
-          avatar: getServerUrl(profile.avatar_url)
-        };
-      });
+      setUser(prev => prev ? { ...prev, displayName: profile.display_name, avatar: getServerUrl(profile.avatar_url) } : prev);
     } catch (e) {}
   };
 
@@ -131,6 +124,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = () => { 
     localStorage.removeItem('saved_username');
     localStorage.removeItem('saved_password');
+    localStorage.removeItem('current_user_id');
+    
+    const keysToRemove = [];
+    for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && (key.startsWith('plaintext_') || key.startsWith('meta_'))) {
+            keysToRemove.push(key);
+        }
+    }
+    keysToRemove.forEach(k => localStorage.removeItem(k));
+
     send('LOGOUT'); 
     setUser(null); 
   };

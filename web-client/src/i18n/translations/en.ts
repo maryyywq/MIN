@@ -21,7 +21,7 @@ export default {
     decryptionError: "Decryption error", you: "You", reply: "Reply", replyingTo: "Replying to", editGroup: "Group Settings",
     save: "Save", members: "Members", addMember: "Add Member", removeMember: "Remove", leaveGroup: "Leave Group",
     memberAdded: "Member added successfully", memberRemoved: "Member removed successfully", fileTooLarge: "File is too large. Maximum 2.5 MB",
-    downloadFile: "Download file", saveImage: "Save image", attachment: "Attachment",
+    downloadFile: "Download file", saveImage: "Save image", attachment: "Attachment", groupCreated: "Group created successfully",
   },
   status: { online: "Online", offline: "Offline", away: "Away", busy: "Busy" },
   profile: {

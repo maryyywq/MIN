@@ -21,7 +21,7 @@ export default {
     decryptionError: "Ошибка расшифровки", you: "Вы", reply: "Ответить", replyingTo: "Ответ на", editGroup: "Настройки группы",
     save: "Сохранить", members: "Участники", addMember: "Добавить участника", removeMember: "Удалить", leaveGroup: "Покинуть группу",
     memberAdded: "Участник успешно добавлен", memberRemoved: "Участник успешно удален", fileTooLarge: "Файл слишком большой. Максимум 2.5 МБ",
-    downloadFile: "Скачать файл", saveImage: "Сохранить картинку", attachment: "Вложение",
+    downloadFile: "Скачать файл", saveImage: "Сохранить картинку", attachment: "Вложение", groupCreated: "Группа успешно создана",
   },
   status: { online: "В сети", offline: "Не в сети", away: "Отошёл", busy: "Занят" },
   profile: {
