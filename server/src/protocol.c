@@ -167,15 +167,13 @@ void process_command(client_state_t *state, char *cmd) {
             state->user_id = uid;
             strncpy(state->login, login, sizeof(state->login)-1);
             if (state->wsi) add_active_user(uid, state->wsi);
-            
-            logger_write("[AUTH] User %d ('%s') logged in successfully", uid, login);
-            
+            logger_write("[AUTH] User %d ('%s') logged in", uid, login);
             char resp[16]; snprintf(resp, 16, "%d", uid);
             send_response(state, "OK", resp);
             char q[128]; snprintf(q, 128, "UPDATE users SET status = 'online' WHERE id = %d", uid);
             PQexec(state->db_conn, q);
         } else {
-            logger_write("[AUTH] Login failed for username: '%s' (Invalid credentials)", login ? login : "UNKNOWN");
+            logger_write("[AUTH] Failed login attempt for user: '%s'", login ? login : "UNKNOWN");
             send_response(state, "ERROR", "Invalid credentials");
         }
     }
@@ -187,13 +185,10 @@ void process_command(client_state_t *state, char *cmd) {
             else if (strcmp(part, "AVATAR") == 0) avatar_b64 = strtok_r(NULL, "\"", &saveptr);
         }
         char *avatar_path = avatar_b64 ? save_avatar_to_file(state->user_id, "user", avatar_b64) : NULL;
-        
         if (db_update_profile(state->db_conn, state->user_id, display_name, avatar_path)) {
             logger_write("[PROFILE] User %d ('%s') updated their profile", state->user_id, state->login);
             send_response(state, "OK", "Profile updated");
-        } else {
-            send_response(state, "ERROR", "Update failed");
-        }
+        } else send_response(state, "ERROR", "Update failed");
         if (avatar_path) free(avatar_path);
     }
     else if (strcmp(token, "SEND") == 0) {
@@ -238,9 +233,7 @@ void process_command(client_state_t *state, char *cmd) {
                 logger_write("[MSG_EDIT] User %d ('%s') deleted message ID %d", state->user_id, state->login, msg_id);
                 send_response(state, "OK", "Deleted");
                 broadcast_message_update(state->db_conn, msg_id, state->user_id);
-            } else {
-                send_response(state, "ERROR", "Failed to delete");
-            }
+            } else send_response(state, "ERROR", "Failed to delete");
         } else { PQclear(cr); send_response(state, "ERROR", "Not found"); }
     }
     else if (strcmp(token, "EDIT_MESSAGE") == 0) {
@@ -254,23 +247,6 @@ void process_command(client_state_t *state, char *cmd) {
             send_response(state, "OK", "Edited");
             broadcast_message_update(state->db_conn, msg_id, state->user_id);
         } else send_response(state, "ERROR", "Failed");
-    }
-    else if (strcmp(token, "UPDATE_GROUP") == 0) {
-        if (state->user_id == 0) return;
-        int gid = atoi(strtok_r(NULL, " ", &saveptr));
-        char *new_name = NULL, *avatar_b64 = NULL, *part;
-        while ((part = strtok_r(NULL, " ", &saveptr)) != NULL) {
-            if (strcmp(part, "NAME") == 0) new_name = strtok_r(NULL, "\"", &saveptr);
-            else if (strcmp(part, "AVATAR") == 0) avatar_b64 = strtok_r(NULL, "\"", &saveptr);
-        }
-        char *avatar_path = avatar_b64 ? save_avatar_to_file(gid, "group", avatar_b64) : NULL;
-        if (db_update_group_info(state->db_conn, gid, new_name, avatar_path)) {
-            logger_write("[GROUP] User %d ('%s') updated group ID %d info", state->user_id, state->login, gid);
-            send_response(state, "OK", "Group updated");
-        } else {
-            send_response(state, "ERROR", "Update failed");
-        }
-        if (avatar_path) free(avatar_path);
     }
     else if (strcmp(token, "CREATE_GROUP") == 0) {
         if (state->user_id == 0) return;
@@ -286,6 +262,22 @@ void process_command(client_state_t *state, char *cmd) {
             send_response(state, "OK", resp); 
         }
         else send_response(state, "ERROR", "Failed");
+    }
+    else if (strcmp(token, "UPDATE_GROUP") == 0) {
+        if (state->user_id == 0) return;
+        int gid = atoi(strtok_r(NULL, " ", &saveptr));
+        char *new_name = NULL, *avatar_b64 = NULL, *part;
+        while ((part = strtok_r(NULL, " ", &saveptr)) != NULL) {
+            if (strcmp(part, "NAME") == 0) new_name = strtok_r(NULL, "\"", &saveptr);
+            else if (strcmp(part, "AVATAR") == 0) avatar_b64 = strtok_r(NULL, "\"", &saveptr);
+        }
+        char *avatar_path = avatar_b64 ? save_avatar_to_file(gid, "group", avatar_b64) : NULL;
+        if (db_update_group_info(state->db_conn, gid, new_name, avatar_path)) {
+            logger_write("[GROUP] User %d ('%s') updated group ID %d", state->user_id, state->login, gid);
+            send_response(state, "OK", "Group updated");
+        }
+        else send_response(state, "ERROR", "Update failed");
+        if (avatar_path) free(avatar_path);
     }
     else if (strcmp(token, "SEND_GROUP") == 0) {
         if (state->user_id == 0) return;
@@ -340,9 +332,7 @@ void process_command(client_state_t *state, char *cmd) {
                 logger_write("[REACTION] User %d ('%s') toggled reaction '%s' on msg ID %d", state->user_id, state->login, emoji, msg_id);
                 send_response(state, "OK", "Reaction updated");
                 broadcast_message_update(state->db_conn, msg_id, state->user_id);
-            } else {
-                send_response(state, "ERROR", "Failed to toggle reaction");
-            }
+            } else send_response(state, "ERROR", "Failed to toggle reaction");
         }
     }
     else if (strcmp(token, "GET_GROUP_MEMBERS") == 0) {
@@ -409,9 +399,7 @@ void process_command(client_state_t *state, char *cmd) {
         
         if (other_id > 0 && other_id != state->user_id) {
             struct lws *owsi = get_wsi_by_user_id(other_id);
-            if (owsi) {
-                send_response((client_state_t*)lws_wsi_user(owsi), "NEW_CHAT", "");
-            }
+            if (owsi) send_response((client_state_t*)lws_wsi_user(owsi), "NEW_CHAT", "");
         }
 
         char *json = db_get_private_history(state->db_conn, state->user_id, other_id, 50);
@@ -458,14 +446,12 @@ void process_command(client_state_t *state, char *cmd) {
                     free(resp);
                     free(pubkey);
                 } else {
-                    char resp[128];
-                    snprintf(resp, sizeof(resp), "%s NONE", target_user);
+                    char resp[128]; snprintf(resp, sizeof(resp), "%s NONE", target_user);
                     send_response(state, "PUBLIC_KEY", resp);
                     if (pubkey) free(pubkey);
                 }
             } else {
-                char resp[128];
-                snprintf(resp, sizeof(resp), "%s NONE", target_user);
+                char resp[128]; snprintf(resp, sizeof(resp), "%s NONE", target_user);
                 send_response(state, "PUBLIC_KEY", resp);
             }
         }

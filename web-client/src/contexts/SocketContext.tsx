@@ -1,9 +1,8 @@
 import React, { createContext, useContext, useCallback } from 'react';
 import { useWebSocket, type MessageHandler } from '../hooks/useWebSocket';
-import { config } from '@/config'; // <-- ИМПОРТ КОНФИГА
+import { config } from '@/config';
 
-// Используем URL из конфига
-const WS_URL = config.WS_URL;
+const WS_URL = config.WS_URL; // Берем URL из конфига .env
 
 interface SocketContextValue {
   isConnected: boolean;

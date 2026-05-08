@@ -7,7 +7,8 @@ import { cn, getServerUrl } from '@/lib/utils';
 import { useLanguage } from '@/i18n/LanguageContext';
 import toast from 'react-hot-toast';
 import { GroupSettingsDialog } from './GroupSettingsDialog';
-import { FileIcon, Download } from 'lucide-react'; // Добавили иконки
+import { FileIcon, Download, Loader2 } from 'lucide-react';
+import { fileEncryption } from '@/services/fileEncryption';
 
 interface Message {
   id: number;
@@ -36,7 +37,53 @@ interface ChatAreaProps {
 }
 
 const PLAINTEXT_CACHE_PREFIX = 'plaintext_';
-const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+// ИСПРАВЛЕНИЕ: Добавлены новые эмодзи
+const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥', '💩', '🖕'];
+
+// Глобальный кэш для расшифрованных картинок (чтобы они не грузились заново при переключении чатов)
+const decryptedImagesCache = new Map<number, string>();
+
+// --- НОВЫЙ КОМПОНЕНТ ДЛЯ АВТОМАТИЧЕСКОЙ РАСШИФРОВКИ КАРТИНОК ---
+const AutoDecryptImage: React.FC<{ filename: string; encryptedBase64: string; keyBase64: string; nonceBase64: string; msgId: number }> = ({ filename, encryptedBase64, keyBase64, nonceBase64, msgId }) => {
+  const [src, setSrc] = useState<string | null>(decryptedImagesCache.get(msgId) || null);
+
+  useEffect(() => {
+    if (!src) {
+      fileEncryption.decryptFile(encryptedBase64, keyBase64, nonceBase64)
+        .then(blob => {
+          const url = URL.createObjectURL(blob);
+          decryptedImagesCache.set(msgId, url);
+          setSrc(url);
+        })
+        .catch(() => console.error("Error decrypting image"));
+    }
+  }, [encryptedBase64, keyBase64, nonceBase64, msgId, src]);
+
+  if (!src) {
+    return (
+      <div className="w-[200px] h-[150px] bg-black/10 dark:bg-white/10 animate-pulse flex items-center justify-center rounded border border-border/30">
+        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  return (
+    <img 
+      src={src} 
+      alt={filename} 
+      className="max-w-[250px] max-h-[250px] object-cover rounded cursor-pointer border border-border/50 hover:opacity-90 transition-opacity" 
+      onClick={(e) => {
+        e.stopPropagation();
+        const a = document.createElement('a');
+        a.href = src;
+        a.download = filename;
+        a.click();
+      }} 
+      title="Нажмите, чтобы сохранить" 
+    />
+  );
+};
+// --------------------------------------------------------------
 
 export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, contacts }) => {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -83,13 +130,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
       }
     }
 
-    return {
-      type: 'private',
-      id: contact?.id || 0,
-      name: contact?.name || contact?.username || recipient || '...',
-      avatar: contact?.avatar,
-      status: statusText
-    };
+    return { type: 'private', id: contact?.id || 0, name: contact?.name || contact?.username || recipient || '...', avatar: contact?.avatar, status: statusText };
   }, [recipient, contacts, t, language]);
 
   const loadHistory = () => {
@@ -97,10 +138,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
     else send(`HISTORY ${recipient} 50`);
   };
 
-  useEffect(() => {
-    setMessages([]);
-    loadHistory();
-  }, [recipient]);
+  useEffect(() => { setMessages([]); loadHistory(); }, [recipient]);
 
   const performDecryption = async (rawMsgs: any[]) => {
     try {
@@ -115,21 +153,48 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
         let isSystem = false;
 
         try {
-          if (chatInfo.type === 'group') {
-            if (groupKey) content = await decryptGroupMessage(chatInfo.id, content);
-            else { content = t('chat.encryptedMessage'); isSystem = true; }
+          const metaMatch = content.match(/^\[E2E_META:(.+?)\]([\s\S]*)$/);
+          if (metaMatch) {
+            const [, encMeta, fileB64] = metaMatch;
+            let decMeta = "";
+            
+            if (chatInfo.type === 'group') {
+                decMeta = await decryptGroupMessage(chatInfo.id, encMeta);
+            } else {
+                if (msg.sender_id === currentUserId) {
+                    decMeta = localStorage.getItem('meta_' + msg.id) || "";
+                } else if (otherKey) {
+                    // @ts-ignore
+                    const { e2ee } = await import('@/services/e2ee');
+                    decMeta = e2ee.decryptMessage(encMeta, otherKey);
+                }
+            }
+            
+            if (decMeta) {
+                const [name, mime, size, nonce, key] = decMeta.split('|');
+                content = `[E2E_FILE:${name}:${mime}:${size}:${nonce}:${key}]${fileB64}`;
+            } else {
+                content = t('chat.decryptionError');
+                isSystem = true;
+            }
           } else {
-            if (msg.sender_id === currentUserId) {
-              const cached = localStorage.getItem(PLAINTEXT_CACHE_PREFIX + msg.id);
-              content = cached || t('chat.encryptedMessage');
-              if (!cached) isSystem = true;
-            } else if (otherKey) {
-              // @ts-ignore
-              const { e2ee } = await import('@/services/e2ee');
-              content = e2ee.decryptMessage(content, otherKey);
-            } else { content = t('chat.encryptedMessage'); isSystem = true; }
+            if (chatInfo.type === 'group') {
+              if (groupKey) content = await decryptGroupMessage(chatInfo.id, content);
+              else { content = t('chat.encryptedMessage'); isSystem = true; }
+            } else {
+              if (msg.sender_id === currentUserId) {
+                const cached = localStorage.getItem(PLAINTEXT_CACHE_PREFIX + msg.id);
+                content = cached || t('chat.encryptedMessage');
+                if (!cached) isSystem = true;
+              } else if (otherKey) {
+                // @ts-ignore
+                const { e2ee } = await import('@/services/e2ee');
+                content = e2ee.decryptMessage(content, otherKey);
+              } else { content = t('chat.encryptedMessage'); isSystem = true; }
+            }
           }
         } catch (e) { content = t('chat.decryptionError'); isSystem = true; }
+        
         return { ...msg, content, isSystem, isDecrypted: true, rawContent: msg.rawContent || msg.content, forceRefresh: false };
       }));
 
@@ -138,9 +203,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
   };
 
   useEffect(() => {
-    if (messages.length > 0) {
-        performDecryption(messages.map(m => ({ ...m, forceRefresh: true })));
-    }
+    if (messages.length > 0) performDecryption(messages.map(m => ({ ...m, forceRefresh: true })));
   }, [language]);
 
   useEffect(() => {
@@ -159,7 +222,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
         if (!isNaN(realId)) {
           setMessages(prev => prev.map(msg => {
             if (msg.sender_id === currentUserId && typeof msg.id === 'number' && msg.id > 1000000000000) {
-              localStorage.setItem(PLAINTEXT_CACHE_PREFIX + realId, msg.content);
+              if (msg.content.startsWith('[E2E_FILE:')) {
+                  const fileMatch = msg.content.match(/^\[E2E_FILE:(.+?):(.*?):(\d+):(.+?):(.+?)\]/);
+                  if (fileMatch) {
+                      const metadata = `${fileMatch[1]}|${fileMatch[2]}|${fileMatch[3]}|${fileMatch[4]}|${fileMatch[5]}`;
+                      localStorage.setItem('meta_' + realId, metadata);
+                      localStorage.removeItem('meta_' + msg.id);
+                  }
+              } else {
+                  localStorage.setItem(PLAINTEXT_CACHE_PREFIX + realId, msg.content);
+                  localStorage.removeItem(PLAINTEXT_CACHE_PREFIX + msg.id);
+              }
               return { ...msg, id: realId };
             }
             return msg;
@@ -193,15 +266,38 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
     if (!text.trim()) return;
     try {
       const replyPart = replyMsg ? `REPLY_TO ${replyMsg.id} ` : "";
-      if (chatInfo.type === 'group') {
-        const enc = await encryptGroupMessage(chatInfo.id, text);
-        send(`SEND_GROUP ${chatInfo.id} ${replyPart}${enc}`);
-      } else {
-        const enc = await encryptForUser(text, recipient);
-        send(`SEND ${recipient} ${replyPart}${enc}`);
-      }
+      let finalPayload = text;
       const tempId = Date.now();
-      localStorage.setItem(PLAINTEXT_CACHE_PREFIX + tempId, text);
+
+      const fileMatch = text.match(/^\[E2E_FILE:(.+?):(.*?):(\d+):(.+?):(.+?)\]([\s\S]*)$/);
+      
+      if (fileMatch) {
+          const [, name, mime, size, nonce, key, fileB64] = fileMatch;
+          const metadata = `${name}|${mime}|${size}|${nonce}|${key}`;
+          
+          if (chatInfo.type === 'group') {
+              const encMeta = await encryptGroupMessage(chatInfo.id, metadata);
+              finalPayload = `[E2E_META:${encMeta}]${fileB64}`;
+          } else {
+              const encMeta = await encryptForUser(metadata, recipient);
+              finalPayload = `[E2E_META:${encMeta}]${fileB64}`;
+          }
+          localStorage.setItem('meta_' + tempId, metadata);
+      } else {
+          if (chatInfo.type === 'group') {
+              finalPayload = await encryptGroupMessage(chatInfo.id, text);
+          } else {
+              finalPayload = await encryptForUser(text, recipient);
+          }
+          localStorage.setItem(PLAINTEXT_CACHE_PREFIX + tempId, text);
+      }
+
+      if (chatInfo.type === 'group') {
+          send(`SEND_GROUP ${chatInfo.id} ${replyPart}${finalPayload}`);
+      } else {
+          send(`SEND ${recipient} ${replyPart}${finalPayload}`);
+      }
+      
       setMessages(prev => [...prev, { id: tempId, sender_id: currentUserId, content: text, sent_at: new Date().toISOString(), deleted: false, reply_to_id: replyMsg?.id, isDecrypted: true, rawContent: text, reactions: [] }]);
       setReplyMsg(null);
       send('GET_CHATS');
@@ -247,53 +343,39 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
       element.scrollIntoView({ behavior: 'smooth', block: 'center' });
       setHighlightedMsgId(msgId);
       setTimeout(() => setHighlightedMsgId(null), 2000);
-    } else {
-      toast.error("Сообщение не найдено");
-    }
+    } else toast.error("Сообщение не найдено");
   };
 
-  // ФУНКЦИЯ ДЛЯ СКАЧИВАНИЯ ФАЙЛА
-  const downloadFile = (filename: string, mimeType: string, base64: string) => {
-    const a = document.createElement('a');
-    a.href = `data:${mimeType};base64,${base64}`;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-  };
-
-  // ПАРСЕР КОНТЕНТА: Текст, Картинка или Файл
-  const renderMessageContent = (content: string) => {
-    const fileMatch = content.match(/^\[FILE:(.+?):(.*?)\]([\s\S]*)$/);
+  const renderMessageContent = (msgId: number, content: string) => {
+    const fileMatch = content.match(/^\[E2E_FILE:(.+?):(.*?):(\d+):(.+?):(.+?)\]([\s\S]*)$/);
     if (fileMatch) {
-      const [, filename, mimeType, base64Data] = fileMatch;
-      const dataUrl = `data:${mimeType};base64,${base64Data}`;
+      const [, filename, mimeType, sizeStr, nonce, key, encryptedBase64] = fileMatch;
+      const sizeMB = (parseInt(sizeStr) / (1024 * 1024)).toFixed(2);
 
       if (mimeType.startsWith('image/')) {
-        return (
-          <img 
-            src={dataUrl} 
-            alt={filename} 
-            className="max-w-[250px] max-h-[250px] object-cover rounded cursor-pointer border border-border/50 hover:opacity-90"
-            onClick={(e) => { e.stopPropagation(); downloadFile(filename, mimeType, base64Data); }}
-            title="Нажмите, чтобы сохранить"
-          />
-        );
+        // ИСПРАВЛЕНИЕ: Автоматически расшифровываем и показываем картинку
+        return <AutoDecryptImage filename={filename} encryptedBase64={encryptedBase64} keyBase64={key} nonceBase64={nonce} msgId={msgId} />;
       } else {
+        // Для остальных файлов показываем плашку "Скачать"
+        const handleDecryptAndDownload = async (e: React.MouseEvent) => {
+          e.stopPropagation();
+          const toastId = toast.loading("Расшифровка файла...");
+          try {
+            const blob = await fileEncryption.decryptFile(encryptedBase64, key, nonce);
+            const blobUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a'); a.href = blobUrl; a.download = filename;
+            document.body.appendChild(a); a.click(); document.body.removeChild(a);
+            URL.revokeObjectURL(blobUrl);
+            toast.success("Файл скачан", { id: toastId });
+          } catch (err) { toast.error("Ошибка расшифровки файла", { id: toastId }); }
+        };
+
         return (
-          <div 
-            className="flex items-center gap-3 p-3 bg-black/10 dark:bg-white/10 rounded cursor-pointer hover:bg-black/20 dark:hover:bg-white/20 transition-colors"
-            onClick={(e) => { e.stopPropagation(); downloadFile(filename, mimeType, base64Data); }}
-            title="Нажмите, чтобы скачать"
-          >
-            <div className="bg-primary text-primary-foreground p-2 rounded-full">
-              <FileIcon className="h-5 w-5" />
-            </div>
+          <div className="flex items-center gap-3 p-3 bg-black/5 dark:bg-white/5 rounded cursor-pointer hover:bg-black/10 dark:hover:bg-white/10 transition-colors border border-border/50" onClick={handleDecryptAndDownload} title="Нажмите, чтобы расшифровать и скачать">
+            <div className="bg-primary/20 text-primary p-2 rounded-full"><FileIcon className="h-5 w-5" /></div>
             <div className="overflow-hidden">
-              <p className="font-semibold text-sm truncate max-w-[200px]">{filename}</p>
-              <p className="text-[10px] opacity-70 mt-0.5 flex items-center gap-1">
-                <Download className="h-3 w-3" /> Нажмите для скачивания
-              </p>
+              <p className="font-medium text-sm truncate max-w-[200px]">{filename}</p>
+              <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1">{sizeMB} MB</p>
             </div>
           </div>
         );
@@ -312,10 +394,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
 
   return (
     <div className="flex flex-col h-full bg-background" onClick={() => setContextMenu(null)}>
-      <div 
-        className={cn("border-b px-4 py-3 flex items-center gap-3", chatInfo.type === 'group' && "cursor-pointer hover:bg-accent/50 transition-colors")}
-        onClick={() => chatInfo.type === 'group' && setIsGroupSettingsOpen(true)}
-      >
+      <div className={cn("border-b px-4 py-3 flex items-center gap-3", chatInfo.type === 'group' && "cursor-pointer hover:bg-accent/50 transition-colors")} onClick={() => chatInfo.type === 'group' && setIsGroupSettingsOpen(true)}>
         <div className="w-10 h-10 rounded-full bg-primary/10 overflow-hidden shrink-0">
           {chatInfo.avatar ? <img src={chatInfo.avatar} className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center font-bold text-primary">{chatInfo.name[0]}</div>}
         </div>
@@ -343,66 +422,41 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
               {chatInfo.type === 'group' && !isOwn && (
                 <div className="flex items-center gap-2 mb-1 ml-1">
                   <div className="w-5 h-5 rounded-full bg-primary/20 flex items-center justify-center overflow-hidden shrink-0">
-                    {msg.sender_avatar ? (
-                        <img src={getServerUrl(msg.sender_avatar)} className="w-full h-full object-cover" />
-                    ) : (
-                        <span className="text-[10px] font-bold text-primary">{(msg.sender_name || msg.sender_login || '?')[0]}</span>
-                    )}
+                    {msg.sender_avatar ? <img src={getServerUrl(msg.sender_avatar)} className="w-full h-full object-cover" /> : <span className="text-[10px] font-bold text-primary">{(msg.sender_name || msg.sender_login || '?')[0]}</span>}
                   </div>
                   <span className="text-[11px] font-semibold text-primary/80">{msg.sender_name || msg.sender_login || 'User'}</span>
                 </div>
               )}
 
-              <div 
-                onMouseEnter={() => setTooltipMsg(msg)} onMouseLeave={() => setTooltipMsg(null)}
-                onContextMenu={(e) => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, message: msg }); }}
-                className={cn(
-                  "max-w-[75%] rounded-lg px-4 py-2 shadow-sm relative transition-all duration-500",
-                  isOwn ? "bg-primary text-primary-foreground" : "bg-muted",
-                  isSystem && "italic opacity-70",
-                  highlightedMsgId === msg.id && "ring-4 ring-offset-2 ring-primary scale-[1.02]"
-                )}
-              >
+              <div onMouseEnter={() => setTooltipMsg(msg)} onMouseLeave={() => setTooltipMsg(null)} onContextMenu={(e) => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, message: msg }); }} className={cn("max-w-[75%] rounded-lg px-4 py-2 shadow-sm relative transition-all duration-500", isOwn ? "bg-primary text-primary-foreground" : "bg-muted", isSystem && "italic opacity-70", highlightedMsgId === msg.id && "ring-4 ring-offset-2 ring-primary scale-[1.02]")}>
                 {msg.reply_to_id && (
-                  <div 
-                    onClick={() => handleScrollToMessage(msg.reply_to_id!)}
-                    className={cn(
-                      "mb-2 p-2 rounded text-xs border-l-4 truncate max-w-full cursor-pointer hover:opacity-80 transition-opacity",
-                      isOwn ? "bg-white/10 border-white/40" : "bg-black/5 border-primary/40"
-                    )}
-                  >
+                  <div onClick={() => handleScrollToMessage(msg.reply_to_id!)} className={cn("mb-2 p-2 rounded text-xs border-l-4 truncate max-w-full cursor-pointer hover:opacity-80 transition-opacity", isOwn ? "bg-white/10 border-white/40" : "bg-black/5 border-primary/40")}>
                     <p className="font-bold opacity-70">{t('chat.replyingTo')}</p>
-                    <p className="truncate">{parentMsg?.content.startsWith('[FILE:') ? `📎 ${t('chat.attachment')}` : parentMsg?.content || "..."}</p>
+                    <p className="truncate">{parentMsg?.content.startsWith('[E2E_FILE:') || parentMsg?.content.startsWith('[E2E_META:') ? `📎 ${t('chat.attachment')}` : parentMsg?.content || "..."}</p>
                   </div>
                 )}
                 
-                {/* Отрисовываем либо текст, либо файл */}
-                {renderMessageContent(msg.content)}
+                {renderMessageContent(msg.id, msg.content)}
                 
                 <div className="flex items-center justify-end gap-1 mt-1">
                   {msg.edited_at && <span className="text-[10px] opacity-70">{t('chat.edited')}</span>}
-                  <span className="text-[10px] opacity-70 block text-right">
-                    {new Date(msg.sent_at).toLocaleTimeString(language === 'ru' ? 'ru-RU' : 'en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })}
-                  </span>
+                  <span className="text-[10px] opacity-70 block text-right">{new Date(msg.sent_at).toLocaleTimeString(language === 'ru' ? 'ru-RU' : 'en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })}</span>
                 </div>
 
                 {reactionGroups && Object.keys(reactionGroups).length > 0 && !msg.deleted && (
                   <div className={cn("flex flex-wrap gap-1 mt-1", isOwn ? "justify-end" : "justify-start")}>
                     {Object.entries(reactionGroups).map(([emoji, data]: any) => (
-                      <button 
-                         key={emoji}
-                         onClick={(e) => { e.stopPropagation(); handleReact(msg.id, emoji); }}
-                         className={cn(
-                           "text-[11px] px-1.5 py-0.5 rounded-full flex items-center gap-1 transition-transform hover:scale-105", 
-                           data.me 
-                             ? (isOwn ? "bg-white/30 border border-white/40" : "bg-primary/20 text-primary border border-primary/30")
-                             : (isOwn ? "bg-black/10 border border-transparent" : "bg-black/5 text-foreground border border-transparent")
-                         )}
-                      >
-                        <span>{emoji}</span>
-                        <span className="opacity-80 font-semibold">{data.count}</span>
+                      <button key={emoji} onClick={(e) => { e.stopPropagation(); handleReact(msg.id, emoji); }} className={cn("text-[11px] px-1.5 py-0.5 rounded-full flex items-center gap-1 transition-transform hover:scale-105", data.me ? (isOwn ? "bg-white/30 border border-white/40" : "bg-primary/20 text-primary border border-primary/30") : (isOwn ? "bg-black/10 border border-transparent" : "bg-black/5 text-foreground border border-transparent"))}>
+                        <span>{emoji}</span><span className="opacity-80 font-semibold">{data.count}</span>
                       </button>
                     ))}
+                  </div>
+                )}
+
+                {tooltipMsg?.id === msg.id && (
+                  <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] rounded px-2 py-1 z-10 whitespace-nowrap">
+                    <div>{new Date(msg.sent_at).toLocaleString(language === 'ru' ? 'ru-RU' : 'en-GB', { hour12: false })}</div>
+                    {msg.edited_at && <div className="opacity-70 border-t border-white/20 mt-1 pt-1">{t('chat.edited')}: {new Date(msg.edited_at).toLocaleString(language === 'ru' ? 'ru-RU' : 'en-GB', { hour12: false })}</div>}
                   </div>
                 )}
               </div>
@@ -412,17 +466,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
         <div ref={messagesEndRef} />
       </div>
 
-      <MessageInput 
-        onSend={editMsg ? (text) => handleEdit(editMsg.id, text) : handleSend} 
-        disabled={!isReady} 
-        editMsg={editMsg} 
-        replyMsg={replyMsg} 
-        onCancelEdit={() => {setEditMsg(null); setReplyMsg(null);}} 
-        onReplyClick={() => {
-          if (replyMsg) handleScrollToMessage(replyMsg.id);
-          else if (editMsg) handleScrollToMessage(editMsg.id);
-        }}
-      />
+      <MessageInput onSend={editMsg ? (text) => handleEdit(editMsg.id, text) : handleSend} disabled={!isReady} editMsg={editMsg} replyMsg={replyMsg} onCancelEdit={() => {setEditMsg(null); setReplyMsg(null);}} onReplyClick={() => { if (replyMsg) handleScrollToMessage(replyMsg.id); else if (editMsg) handleScrollToMessage(editMsg.id); }} />
       
       {contextMenu && (
         <div className="fixed z-50 bg-popover border rounded shadow-md text-sm" style={{ left: contextMenu.x, top: contextMenu.y }}>
@@ -434,28 +478,35 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
                   ))}
                 </div>
                 
-                {/* Опция скачивания в ПКМ меню (если это файл) */}
-                {contextMenu.message.content.match(/^\[FILE:(.+?):(.*?)\]([\s\S]*)$/) && (
+                {contextMenu.message.content.match(/^\[E2E_FILE:(.+?):(.*?)\]([\s\S]*)$/) && (
                   <button className="w-full px-4 py-2 text-left hover:bg-accent flex items-center gap-2" onClick={() => {
-                    const match = contextMenu.message.content.match(/^\[FILE:(.+?):(.*?)\]([\s\S]*)$/);
-                    if (match) downloadFile(match[1], match[2], match[3]);
+                    const match = contextMenu.message.content.match(/^\[E2E_FILE:(.+?):(.*?):(\d+):(.+?):(.+?)\]([\s\S]*)$/);
+                    if (match) {
+                        const [, filename, mimeType, , nonce, key, encryptedBase64] = match;
+                        const toastId = toast.loading("Расшифровка файла...");
+                        fileEncryption.decryptFile(encryptedBase64, key, nonce).then(blob => {
+                            const a = document.createElement('a');
+                            a.href = URL.createObjectURL(blob);
+                            a.download = filename;
+                            a.click();
+                            toast.success("Файл скачан", { id: toastId });
+                        }).catch(() => toast.error("Ошибка", { id: toastId }));
+                    }
                     setContextMenu(null);
                   }}>
                     <Download className="h-4 w-4" /> 
-                    {contextMenu.message.content.match(/^\[FILE:(.+?):image/i) ? t('chat.saveImage') : t('chat.downloadFile')}
+                    {contextMenu.message.content.match(/^\[E2E_FILE:(.+?):image/i) ? t('chat.saveImage') : t('chat.downloadFile')}
                   </button>
                 )}
 
                 <button className="w-full px-4 py-2 text-left hover:bg-accent" onClick={() => { setReplyMsg(contextMenu.message); setContextMenu(null); }}>{t('chat.reply')}</button>
-                
-                {/* Не разрешаем редактировать файлы, только текст */}
-                {contextMenu.message.sender_id === currentUserId && !contextMenu.message.content.startsWith('[FILE:') && (
+                {contextMenu.message.sender_id === currentUserId && !contextMenu.message.content.startsWith('[E2E_FILE:') && (
                     <button className="w-full px-4 py-2 text-left hover:bg-accent" onClick={() => { setEditMsg(contextMenu.message); setContextMenu(null); }}>{t('chat.edit')}</button>
                 )}
-                
                 <button className="w-full px-4 py-2 text-left hover:bg-accent text-destructive" onClick={() => handleDelete(contextMenu.message.id)}>{t('chat.delete')}</button>
               </>
           )}
+          {contextMenu.message.deleted && <div className="px-4 py-2 text-muted-foreground italic text-xs">Нет доступных действий</div>}
         </div>
       )}
       {isGroupSettingsOpen && <GroupSettingsDialog isOpen={isGroupSettingsOpen} onClose={() => setIsGroupSettingsOpen(false)} groupId={chatInfo.id} groupName={chatInfo.name} groupAvatar={chatInfo.avatar} />}

@@ -1,5 +1,5 @@
 // =====================================================
-// ws_server.c - WebSocket + HTTP сервер (С ПОДДЕРЖКОЙ SSL)
+// ws_server.c - WebSocket + HTTP сервер (SSL/TLS + 25MB Buffer)
 // =====================================================
 
 #include <stdio.h>
@@ -47,7 +47,7 @@ void add_active_user(int user_id, struct lws *wsi) {
         active_users[active_count].user_id = user_id;
         active_users[active_count].wsi = wsi;
         active_count++;
-        logger_write("User %d is now online via WebSocket", user_id);
+        logger_write("[SYSTEM] User %d is now online via WebSocket", user_id);
     }
     pthread_mutex_unlock(&active_mutex);
 }
@@ -60,7 +60,7 @@ void remove_active_user(int user_id) {
                 active_users[j] = active_users[j + 1];
             }
             active_count--;
-            logger_write("User %d is now offline from WebSocket", user_id);
+            logger_write("[SYSTEM] User %d is now offline from WebSocket", user_id);
             break;
         }
     }
@@ -120,7 +120,7 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
             
             if (!state->db_conn) return -1; 
             
-            logger_write("WebSocket client connected");
+            logger_write("[NETWORK] New WebSocket client connected");
             send_response(state, "WELCOME", "Messenger Server v1.0");
             break;
 
@@ -151,7 +151,7 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
 
         case LWS_CALLBACK_CLOSED:
             if (state) {
-                logger_write("WebSocket client disconnected");
+                logger_write("[NETWORK] WebSocket client disconnected");
                 if (state->user_id != 0) {
                     remove_active_user(state->user_id);
                     char q[128]; 
@@ -179,7 +179,7 @@ static struct lws_protocols protocols[] = {
         "messenger-protocol",
         callback_ws,
         sizeof(client_state_t),
-        4 * 1024 * 1024,
+        25 * 1024 * 1024, // Буфер 25 МБ для файлов
         0, NULL, 0
     },
     { 
@@ -201,20 +201,24 @@ void* ws_server_thread(void *arg) {
     info.gid = -1;
     info.uid = -1;
     info.max_http_header_data = 32768;
-    info.pt_serv_buf_size = 4 * 1024 * 1024;
+    info.pt_serv_buf_size = 25 * 1024 * 1024; // 25 MB буфер
 
-    // ДОБАВЛЕНО: Включаем SSL/TLS шифрование (WSS)
+    // Включаем SSL/TLS шифрование (WSS)
     info.options |= LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
-    info.ssl_cert_filepath = "cert.pem";
+    
+    info.alpn = "http/1.1"; 
+    // -------------------------------------
+
+    info.ssl_cert_filepath = "cert.pem"; 
     info.ssl_private_key_filepath = "key.pem";
 
     struct lws_context *context = lws_create_context(&info);
     if (!context) {
-        logger_write("Failed to create LWS context. Check if cert.pem and key.pem exist!");
+        logger_write("[ERROR] Failed to create LWS context. Check cert.pem and key.pem!");
         return NULL;
     }
 
-    logger_write("Secure WebSocket (WSS) server started on port %d", config.ws_port);
+    logger_write("[SYSTEM] WebSocket server started on port %d", config.ws_port);
     while (server_running) {
         lws_service(context, 50);
     }

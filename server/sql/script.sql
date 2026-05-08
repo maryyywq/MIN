@@ -1,80 +1,71 @@
--- =====================================================
--- Скрипт создания схемы БД мессенджера для PostgreSQL
--- Версия: 1.0
--- =====================================================
+-- Secure Messenger Database Schema (PostgreSQL)
+-- Version: 1.0
+-- Architecture: Zero-Knowledge Server (End-to-End Encryption supported)
 
--- Удаляем таблицы, если они уже существуют (для чистоты)
-DROP TABLE IF EXISTS attachments CASCADE;
+-- Clean up existing tables to ensure a fresh start
+DROP TABLE IF EXISTS group_keys CASCADE;
+DROP TABLE IF EXISTS user_keys CASCADE;
+DROP TABLE IF EXISTS reactions CASCADE;
 DROP TABLE IF EXISTS messages CASCADE;
 DROP TABLE IF EXISTS group_members CASCADE;
 DROP TABLE IF EXISTS group_chats CASCADE;
 DROP TABLE IF EXISTS private_chats CASCADE;
 DROP TABLE IF EXISTS audit_log CASCADE;
-DROP TABLE IF EXISTS user_sessions CASCADE;
 DROP TABLE IF EXISTS users CASCADE;
 
--- =====================================================
--- 1. Пользователи
--- =====================================================
+-- 1. USERS
+-- Stores core user accounts. Passwords are hashed. No plain-text data is exposed.
 CREATE TABLE users (
     id            SERIAL PRIMARY KEY,
     username      TEXT NOT NULL UNIQUE,
-    password_hash CHAR(60) NOT NULL,       -- Хеш пароля (bcrypt/argon2)
-    display_name  TEXT,
+    password_hash CHAR(60) NOT NULL,       -- Bcrypt/Argon2 salted hash
+    display_name  TEXT,                    -- Optional visible name
     created_at    TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    last_seen     TIMESTAMPTZ,
-    avatar_url    TEXT,                -- URL или путь к аватару
-    status        TEXT DEFAULT 'offline' CHECK (status IN ('online', 'offline')),
-    CONSTRAINT unique_username UNIQUE (username);
+    last_seen     TIMESTAMPTZ,             -- Updated periodically or on disconnect
+    avatar_url    TEXT,                    -- URL to profile picture (public, unencrypted)
+    status        TEXT DEFAULT 'offline' CHECK (status IN ('online', 'offline'))
 );
 
-COMMENT ON TABLE users IS 'Учётные записи пользователей';
-COMMENT ON COLUMN users.username IS 'Уникальный логин';
-COMMENT ON COLUMN users.password_hash IS 'Хеш пароля с солью (например, bcrypt)';
-COMMENT ON COLUMN users.display_name IS 'Отображаемое имя';
-COMMENT ON COLUMN users.last_seen IS 'Время последней активности';
-COMMENT ON COLUMN users.status IS 'Текущий статус пользователя';
+COMMENT ON TABLE users IS 'Core user accounts table';
+COMMENT ON COLUMN users.password_hash IS 'Salted hash of the user password';
+COMMENT ON COLUMN users.avatar_url IS 'Path to user avatar image on the server';
 
--- =====================================================
--- 2. Личные чаты (только для двух участников)
--- =====================================================
+-- 2. PRIVATE CHATS (Peer-to-Peer)
+-- Represents a direct chat between exactly two users
 CREATE TABLE private_chats (
     id         SERIAL PRIMARY KEY,
     user1_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     user2_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    -- Гарантируем, что пара (user1, user2) уникальна и user1_id < user2_id
+    
+    -- Constraint to ensure (user1, user2) pair is strictly unique.
+    -- We enforce user1_id < user2_id so the DB doesn't treat (1,2) and (2,1) as different chats.
     CONSTRAINT private_chats_unique_pair UNIQUE (user1_id, user2_id),
     CONSTRAINT private_chats_order CHECK (user1_id < user2_id)
 );
 
-COMMENT ON TABLE private_chats IS 'Личные чаты между двумя пользователями';
-COMMENT ON COLUMN private_chats.user1_id IS 'Первый участник (ID меньше второго)';
-COMMENT ON COLUMN private_chats.user2_id IS 'Второй участник (ID больше первого)';
+COMMENT ON TABLE private_chats IS 'Direct messaging rooms between two users';
 
--- Индекс для быстрого поиска чата по участникам
+-- Index for fast lookup when loading a user's chat list
 CREATE INDEX idx_private_chats_users ON private_chats(user1_id, user2_id);
 
--- =====================================================
--- 3. Групповые чаты
--- =====================================================
+
+-- 3. GROUP CHATS
+-- Represents a multi-user chat room.
 CREATE TABLE group_chats (
     id          SERIAL PRIMARY KEY,
-    name        TEXT NOT NULL,
-    owner_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,                                           -- Group Name
+    owner_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, -- Creator/Admin
     created_at  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     description TEXT,
-    avatar_url  TEXT
+    avatar_url  TEXT                                                     -- Path to group avatar
 );
 
-COMMENT ON TABLE group_chats IS 'Групповые чаты (беседы)';
-COMMENT ON COLUMN group_chats.owner_id IS 'Создатель и администратор группы';
-COMMENT ON COLUMN group_chats.description IS 'Описание группы';
-COMMENT ON COLUMN group_chats.avatar_url IS 'URL или путь к аватару группы';
+COMMENT ON TABLE group_chats IS 'Multi-user chat rooms';
 
--- =====================================================
--- 4. Участники групповых чатов
--- =====================================================
+
+-- 4. GROUP MEMBERS
+-- Junction table linking users to group chats.
 CREATE TABLE group_members (
     group_id   INTEGER NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE,
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -83,236 +74,90 @@ CREATE TABLE group_members (
     PRIMARY KEY (group_id, user_id)
 );
 
-COMMENT ON TABLE group_members IS 'Связь пользователей с группами и их роли';
-COMMENT ON COLUMN group_members.role IS 'Роль: admin (администратор) или member (участник)';
+COMMENT ON TABLE group_members IS 'Tracks which users belong to which groups';
 
 CREATE INDEX idx_group_members_user ON group_members(user_id);
 
--- =====================================================
--- 5. Сообщения
--- =====================================================
+
+-- 5. MESSAGES
+-- Universal table for both Private and Group messages.
+-- NOTE: Due to E2E Encryption, the 'content' field stores Base64-encoded ciphertext.
 CREATE TABLE messages (
     id                SERIAL PRIMARY KEY,
     chat_type         TEXT NOT NULL CHECK (chat_type IN ('private', 'group')),
-    chat_id           INTEGER NOT NULL,  -- ID из private_chats или group_chats
+    chat_id           INTEGER NOT NULL, -- Refers to private_chats(id) OR group_chats(id)
     sender_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    content           TEXT NOT NULL,
-    content_encrypted BOOLEAN DEFAULT FALSE,  -- Флаг шифрования содержимого в БД
+    content           TEXT NOT NULL,    -- Encrypted payload (Text or [E2E_META] for files)
     sent_at           TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    edited_at         TIMESTAMPTZ,
-    deleted           BOOLEAN DEFAULT FALSE,  -- Мягкое удаление
-    thread_root_id    INTEGER REFERENCES messages(id) ON DELETE CASCADE, -- Корень треда
-    reply_to_id       INTEGER REFERENCES messages(id) ON DELETE SET NULL, -- Ответ на конкретное сообщение
-    forwarded_from_id INTEGER REFERENCES messages(id) ON DELETE SET NULL, -- Источник пересылки
-    -- Дополнительные метаданные в JSON (можно хранить информацию о доставке и т.д.)
-    metadata          JSONB DEFAULT '{}'::JSONB
+    edited_at         TIMESTAMPTZ,      -- NULL if never edited
+    deleted           BOOLEAN DEFAULT FALSE, -- Soft-delete flag
+    reply_to_id       INTEGER REFERENCES messages(id) ON DELETE SET NULL -- For quoted messages
 );
 
-COMMENT ON TABLE messages IS 'Все сообщения (личные, групповые, в тредах)';
-COMMENT ON COLUMN messages.chat_type IS 'Тип чата: private или group';
-COMMENT ON COLUMN messages.chat_id IS 'ID чата (из private_chats или group_chats)';
-COMMENT ON COLUMN messages.content_encrypted IS 'Указывает, зашифровано ли поле content на уровне приложения';
-COMMENT ON COLUMN messages.deleted IS 'Флаг мягкого удаления (сообщение скрыто, но не удалено)';
-COMMENT ON COLUMN messages.thread_root_id IS 'ID корневого сообщения треда (NULL для обычных сообщений)';
-COMMENT ON COLUMN messages.reply_to_id IS 'ID сообщения, на которое дан прямой ответ';
-COMMENT ON COLUMN messages.forwarded_from_id IS 'ID исходного сообщения при пересылке';
-COMMENT ON COLUMN messages.metadata IS 'Дополнительные данные в формате JSON (например, информация о прочтении)';
+COMMENT ON TABLE messages IS 'Stores all messages. Content is E2E encrypted, server cannot read it.';
+COMMENT ON COLUMN messages.content IS 'Base64 E2E encrypted string. Also handles files via [E2E_META] tags.';
+COMMENT ON COLUMN messages.deleted IS 'Soft-delete flag (hides message but keeps the row)';
 
--- Индексы для быстрой выборки сообщений
+-- Indexes for extremely fast message history retrieval
 CREATE INDEX idx_messages_chat ON messages(chat_type, chat_id, sent_at DESC);
-CREATE INDEX idx_messages_thread ON messages(thread_root_id, sent_at);
 CREATE INDEX idx_messages_sender ON messages(sender_id, sent_at);
-CREATE INDEX idx_messages_forwarded ON messages(forwarded_from_id) WHERE forwarded_from_id IS NOT NULL;
 
--- Индекс для поиска по содержимому (опционально, если нужен полнотекстовый поиск)
--- CREATE INDEX idx_messages_content_gin ON messages USING gin(to_tsvector('russian', content));
 
--- =====================================================
--- 6. Вложения (файлы)
--- =====================================================
-CREATE TABLE attachments (
-    id           SERIAL PRIMARY KEY,
-    message_id   INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    file_name    TEXT NOT NULL,
-    file_path    TEXT NOT NULL,          -- Путь к файлу на сервере или в хранилище
-    mime_type    TEXT,
-    size_bytes   BIGINT,
-    uploaded_at  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-);
-
-COMMENT ON TABLE attachments IS 'Файлы, прикреплённые к сообщениям';
-COMMENT ON COLUMN attachments.file_path IS 'Физический путь к файлу или URI в облачном хранилище';
-
-CREATE INDEX idx_attachments_message ON attachments(message_id);
-
--- =====================================================
--- 7. Логирование событий (аудит)
--- =====================================================
-CREATE TABLE audit_log (
-    id          SERIAL PRIMARY KEY,
-    event_type  TEXT NOT NULL,
-    user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    ip_address  INET,                    -- IP-адрес клиента
-    details     JSONB,                   -- Дополнительная информация в JSON
-    created_at  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-);
-
-COMMENT ON TABLE audit_log IS 'Журнал событий (входы, действия, запуск/остановка сервера)';
-COMMENT ON COLUMN audit_log.event_type IS 'Тип события: user_login, user_logout, server_start, server_stop, message_deleted и т.д.';
-COMMENT ON COLUMN audit_log.details IS 'Детали события в формате JSON';
-
-CREATE INDEX idx_audit_log_user_time ON audit_log(user_id, created_at DESC);
-CREATE INDEX idx_audit_log_event_type ON audit_log(event_type);
-
--- =====================================================
--- 8. Сессии пользователей (для аутентификации)
--- =====================================================
-CREATE TABLE user_sessions (
-    token       TEXT PRIMARY KEY,         -- UUID или JWT токен
-    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    expires_at  TIMESTAMPTZ NOT NULL,
-    ip_address  INET,
-    device_info TEXT,
-    last_active TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-);
-
-COMMENT ON TABLE user_sessions IS 'Активные сессии пользователей';
-COMMENT ON COLUMN user_sessions.token IS 'Уникальный токен сессии (UUID)';
-COMMENT ON COLUMN user_sessions.expires_at IS 'Время истечения сессии';
-
-CREATE INDEX idx_sessions_user ON user_sessions(user_id);
-CREATE INDEX idx_sessions_expires ON user_sessions(expires_at);
-
--- =====================================================
--- Дополнительные представления (views) для удобства
--- =====================================================
-
--- Представление для списка чатов пользователя
-CREATE OR REPLACE VIEW user_chats AS
-    -- Личные чаты
-    SELECT 
-        u.id AS user_id,
-        'private' AS chat_type,
-        pc.id AS chat_id,
-        CASE WHEN pc.user1_id = u.id THEN u2.display_name ELSE u1.display_name END AS chat_name,
-        CASE WHEN pc.user1_id = u.id THEN u2.avatar_url ELSE u1.avatar_url END AS chat_avatar,
-        pc.created_at,
-        NULL AS description
-    FROM users u
-    JOIN private_chats pc ON (u.id = pc.user1_id OR u.id = pc.user2_id)
-    JOIN users u1 ON pc.user1_id = u1.id
-    JOIN users u2 ON pc.user2_id = u2.id
-    UNION ALL
-    -- Групповые чаты
-    SELECT 
-        gm.user_id,
-        'group' AS chat_type,
-        gc.id AS chat_id,
-        gc.name AS chat_name,
-        gc.avatar_url AS chat_avatar,
-        gc.created_at,
-        gc.description
-    FROM group_members gm
-    JOIN group_chats gc ON gm.group_id = gc.id;
-
-COMMENT ON VIEW user_chats IS 'Список всех чатов (личных и групповых), доступных пользователю';
-
--- Представление для последних сообщений в каждом чате (для отображения списка чатов)
-CREATE OR REPLACE VIEW last_chat_messages AS
-    SELECT DISTINCT ON (chat_type, chat_id)
-        chat_type,
-        chat_id,
-        id AS message_id,
-        sender_id,
-        content,
-        sent_at,
-        deleted
-    FROM messages
-    WHERE deleted = FALSE
-    ORDER BY chat_type, chat_id, sent_at DESC;
-
-COMMENT ON VIEW last_chat_messages IS 'Последнее сообщение в каждом чате (для предпросмотра)';
-
--- =====================================================
--- Пример функции для проверки существования личного чата
--- =====================================================
-CREATE OR REPLACE FUNCTION get_or_create_private_chat(p_user1 INTEGER, p_user2 INTEGER)
-RETURNS INTEGER AS $$
-DECLARE
-    v_chat_id INTEGER;
-    v_min_id INTEGER;
-    v_max_id INTEGER;
-BEGIN
-    -- Упорядочиваем ID для соблюдения ограничения
-    v_min_id := LEAST(p_user1, p_user2);
-    v_max_id := GREATEST(p_user1, p_user2);
-    
-    -- Проверяем существование чата
-    SELECT id INTO v_chat_id
-    FROM private_chats
-    WHERE user1_id = v_min_id AND user2_id = v_max_id;
-    
-    -- Если не найден, создаём
-    IF v_chat_id IS NULL THEN
-        INSERT INTO private_chats (user1_id, user2_id)
-        VALUES (v_min_id, v_max_id)
-        RETURNING id INTO v_chat_id;
-    END IF;
-    
-    RETURN v_chat_id;
-END;
-$$ LANGUAGE plpgsql;
-
-COMMENT ON FUNCTION get_or_create_private_chat IS 'Возвращает ID личного чата между двумя пользователями, создавая его при необходимости';
-
--- =====================================================
--- 9. Статусы доставки и прочтения сообщений
--- =====================================================
-CREATE TABLE message_status (
-    message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    status      TEXT NOT NULL CHECK (status IN ('sent', 'delivered', 'read')),
-    updated_at  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (message_id, user_id)
-);
-
-COMMENT ON TABLE message_status IS 'Статусы доставки и прочтения сообщений для каждого получателя';
-COMMENT ON COLUMN message_status.status IS 'sent - отправлено сервером, delivered - доставлено клиенту, read - прочитано пользователем';
-
--- Индексы для быстрой выборки непрочитанных сообщений пользователя
-CREATE INDEX idx_message_status_user ON message_status(user_id, status);
-CREATE INDEX idx_message_status_message ON message_status(message_id);
-
--- =====================================================
--- 10. Реакции на сообщения
--- =====================================================
+-- 6. REACTIONS
+-- Stores emoji reactions to specific messages.
 CREATE TABLE reactions (
     id          SERIAL PRIMARY KEY,
     message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    emoji       TEXT NOT NULL,
+    emoji       TEXT NOT NULL, -- Unicode emoji string (e.g., '👍', '❤️')
     created_at  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (message_id, user_id, emoji)
+    UNIQUE (message_id, user_id, emoji) -- A user can leave a specific emoji only once
 );
 
-COMMENT ON TABLE reactions IS 'Реакции пользователей на сообщения (эмодзи)';
-COMMENT ON COLUMN reactions.emoji IS 'Символ эмодзи или его текстовое представление';
+COMMENT ON TABLE reactions IS 'User emoji reactions attached to messages';
 
 CREATE INDEX idx_reactions_message ON reactions(message_id);
-CREATE INDEX idx_reactions_user ON reactions(user_id);
 
--- Таблица для хранения публичных ключей пользователей
+
+-- 7. END-TO-END ENCRYPTION (E2EE) KEYS
+-- Required for Zero-Knowledge architecture.
+
+-- 7.1. User Public Keys (Asymmetric Encryption)
+-- Each user generates a KeyPair locally. The Public Key is uploaded here so 
+-- other users can encrypt messages meant for them.
 CREATE TABLE user_keys (
-    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    public_key TEXT NOT NULL,           -- Публичный ключ в формате Base64
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    public_key TEXT NOT NULL, -- Base64 encoded LibSodium public key (crypto_box)
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS group_keys (
-    group_id    INTEGER NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE,
-    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    encrypted_key TEXT NOT NULL,
+COMMENT ON TABLE user_keys IS 'Stores public keys for users to enable P2P asymmetric encryption';
+
+-- 7.2. Group Keys (Symmetric Encryption encrypted via Asymmetric)
+-- Group chats use a single symmetric key. When a user is added, the group key 
+-- is encrypted with that user's Public Key and stored here.
+CREATE TABLE group_keys (
+    group_id      INTEGER NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE,
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    encrypted_key TEXT NOT NULL, -- Base64 encoded symmetric group key, sealed for this specific user
     PRIMARY KEY (group_id, user_id)
 );
+
+COMMENT ON TABLE group_keys IS 'Stores the group symmetric key uniquely encrypted for each group member';
+
+
+-- 8. AUDIT LOG
+-- Tracks important server events for security and debugging purposes.
+CREATE TABLE audit_log (
+    id          SERIAL PRIMARY KEY,
+    event_type  TEXT NOT NULL, -- e.g., 'user_login', 'group_created', 'message_deleted'
+    user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    ip_address  INET,          -- Client IP Address
+    details     TEXT,          -- Additional text/JSON context
+    created_at  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+COMMENT ON TABLE audit_log IS 'Security and action logs tracking system usage';
+
+CREATE INDEX idx_audit_log_user_time ON audit_log(user_id, created_at DESC);

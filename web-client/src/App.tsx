@@ -4,6 +4,7 @@ import { SocketProvider, useSocket } from '@/contexts/SocketContext';
 import { LanguageProvider, useLanguage } from '@/i18n/LanguageContext';
 import { E2EEProvider, useE2EE } from '@/contexts/E2EEContext';
 import { GroupE2EEProvider, useGroupE2EE } from '@/contexts/GroupE2EEContext';
+import { ThemeProvider, useTheme } from '@/contexts/ThemeContext';
 import { LoginForm } from '@/components/LoginForm';
 import { RegisterForm } from '@/components/RegisterForm';
 import { ChatList } from '@/components/ChatList';
@@ -18,7 +19,8 @@ import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/toast';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Globe, UserPlus, User, LogOut, Users } from 'lucide-react';
+// ИСПРАВЛЕНИЕ: Добавили MessageCircle для красивой иконки в центре
+import { Globe, UserPlus, User, LogOut, Users, Moon, Sun, MessageCircle } from 'lucide-react';
 import { e2ee } from '@/services/e2ee';
 import { getServerUrl } from '@/lib/utils';
 
@@ -47,6 +49,15 @@ const LanguageSwitcher: React.FC = () => {
   );
 };
 
+const ThemeToggle: React.FC = () => {
+  const { theme, toggleTheme } = useTheme();
+  return (
+    <Button variant="ghost" size="icon" onClick={toggleTheme} title="Сменить тему">
+      {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+    </Button>
+  );
+};
+
 const AppContent: React.FC = () => {
   const { user, logout, isNewUser, clearNewUserFlag } = useAuth();
   const { isConnected, send, on, off } = useSocket();
@@ -60,30 +71,21 @@ const AppContent: React.FC = () => {
   const [isNewChatOpen, setIsNewChatOpen] = useState(false);
   const [isCreateGroupOpen, setIsCreateGroupOpen] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
-  const [isAboutOpen, setIsAboutOpen] = useState(false); // Состояние для окна О приложении
+  const [isAboutOpen, setIsAboutOpen] = useState(false);
   const [chatsRequested, setChatsRequested] = useState(false);
 
   useEffect(() => {
-    if (!user) {
-      document.title = `${authMode === 'login' ? t('auth.login') : t('auth.register')} | ${t('appName')}`;
-    } else if (showProfile) {
-      document.title = `${t('profile.title')} | ${t('appName')}`;
-    } else if (selectedChat) {
+    if (!user) document.title = `${authMode === 'login' ? t('auth.login') : t('auth.register')} | ${t('appName')}`;
+    else if (showProfile) document.title = `${t('profile.title')} | ${t('appName')}`;
+    else if (selectedChat) {
       const contact = contacts.find(c => c.username === selectedChat);
-      const name = contact?.name || 'Chat';
-      document.title = `${name} | ${t('appName')}`;
-    } else {
-      document.title = t('appName');
-    }
+      document.title = `${contact?.name || 'Chat'} | ${t('appName')}`;
+    } else document.title = t('appName');
   }, [user, authMode, showProfile, selectedChat, contacts, t]);
 
   useEffect(() => { if (!user) setChatsRequested(false); }, [user]);
 
-  useEffect(() => {
-    if (isConnected && user) {
-      send('GET_CHATS');
-    }
-  }, [language, isConnected, user, send]);
+  useEffect(() => { if (isConnected && user) send('GET_CHATS'); }, [language, isConnected, user, send]);
 
   const updateContactLastMessage = useCallback((username: string, newLastMessage?: { content: string; sentAt: string; deleted?: boolean }) => {
     setContacts(prev => {
@@ -119,24 +121,36 @@ const AppContent: React.FC = () => {
             } catch (e) { lastContent = t('chat.decryptionError'); isSystem = true; }
           } else {
             if (isMine) {
-              const cached = localStorage.getItem('plaintext_' + c.last_msg_id);
-              lastContent = cached || t('chat.encryptedMessage');
-              if (!cached) isSystem = true;
+              const cachedText = localStorage.getItem('plaintext_' + c.last_msg_id);
+              const cachedMeta = localStorage.getItem('meta_' + c.last_msg_id);
+              if (cachedMeta || lastContent.startsWith('[E2E_META:')) {
+                lastContent = '[E2E_FILE:]'; 
+              } else if (cachedText) {
+                lastContent = cachedText;
+              } else if (!lastContent.startsWith('[E2E_META:')) {
+                lastContent = t('chat.encryptedMessage'); isSystem = true;
+              }
             } else {
-              try {
-                const otherKey = await getPublicKeyForUser(c.other_username);
-                if (otherKey) lastContent = e2ee.decryptMessage(lastContent, otherKey);
-                else { lastContent = t('chat.encryptedMessage'); isSystem = true; }
-              } catch (e) { lastContent = t('chat.decryptionError'); isSystem = true; }
+              if (!lastContent.startsWith('[E2E_META:')) {
+                try {
+                  const otherKey = await getPublicKeyForUser(c.other_username);
+                  // @ts-ignore
+                  const { e2ee } = await import('@/services/e2ee');
+                  if (otherKey) lastContent = e2ee.decryptMessage(lastContent, otherKey);
+                  else { lastContent = t('chat.encryptedMessage'); isSystem = true; }
+                } catch (e) { lastContent = t('chat.decryptionError'); isSystem = true; }
+              }
             }
           }
         }
 
-        if (!isSystem && lastContent.startsWith('[FILE:')) {
+        if (!isSystem && (lastContent.startsWith('[E2E_META:') || lastContent.startsWith('[E2E_FILE:') || lastContent.startsWith('[FILE:'))) {
           lastContent = `📎 ${t('chat.attachment')}`;
         }
 
-        if (isMine && !c.last_deleted && !isSystem) {
+        if (isMine && !c.last_deleted && !isSystem && !lastContent.startsWith('📎')) {
+          lastContent = `${t('chat.you')}: ${lastContent}`;
+        } else if (isMine && !c.last_deleted && !isSystem && lastContent.startsWith('📎')) {
           lastContent = `${t('chat.you')}: ${lastContent}`;
         }
 
@@ -172,11 +186,7 @@ const AppContent: React.FC = () => {
     on('NEW_CHAT', handleEvents);
     on('GROUP_INVITE', handleEvents);
     on('MESSAGE_UPDATED', handleEvents);
-    return () => { 
-      off('NEW_CHAT', handleEvents); 
-      off('GROUP_INVITE', handleEvents); 
-      off('MESSAGE_UPDATED', handleEvents); 
-    };
+    return () => { off('NEW_CHAT', handleEvents); off('GROUP_INVITE', handleEvents); off('MESSAGE_UPDATED', handleEvents); };
   }, [on, off, send]);
 
   useEffect(() => {
@@ -191,35 +201,27 @@ const AppContent: React.FC = () => {
     if (contact) setSelectedChat(contact.username);
   };
 
-  const handleProfileBack = () => {
-    setShowProfile(false);
-    clearNewUserFlag();
-  };
+  const handleProfileBack = () => { setShowProfile(false); clearNewUserFlag(); };
 
   if (!isConnected) return <ConnectionError />;
 
   if (!user) {
     return (
       <AuthLayout title={authMode === 'login' ? t('auth.login') : t('auth.register')}>
-        <div className="absolute top-4 right-4">
+        <div className="absolute top-4 right-4 flex gap-1">
+          <ThemeToggle />
           <LanguageSwitcher />
         </div>
         <AnimatePresence mode="wait">
           {authMode === 'login' ? (
             <motion.div key="login" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }}>
               <LoginForm />
-              <p className="text-center mt-6 text-sm text-muted-foreground">
-                {t('auth.noAccount')}{' '}
-                <button onClick={() => setAuthMode('register')} className="text-primary hover:underline font-medium">{t('auth.registerButton')}</button>
-              </p>
+              <p className="text-center mt-6 text-sm text-muted-foreground">{t('auth.noAccount')} <button onClick={() => setAuthMode('register')} className="text-primary hover:underline font-medium">{t('auth.registerButton')}</button></p>
             </motion.div>
           ) : (
             <motion.div key="register" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }}>
               <RegisterForm />
-              <p className="text-center mt-6 text-sm text-muted-foreground">
-                {t('auth.hasAccount')}{' '}
-                <button onClick={() => setAuthMode('login')} className="text-primary hover:underline font-medium">{t('auth.loginButton')}</button>
-              </p>
+              <p className="text-center mt-6 text-sm text-muted-foreground">{t('auth.hasAccount')} <button onClick={() => setAuthMode('login')} className="text-primary hover:underline font-medium">{t('auth.loginButton')}</button></p>
             </motion.div>
           )}
         </AnimatePresence>
@@ -230,20 +232,17 @@ const AppContent: React.FC = () => {
   if (showProfile) return <ProfilePage onBack={handleProfileBack} />;
 
   return (
-    <div className="flex h-screen bg-background text-foreground">
+    <div className="flex h-screen bg-background text-foreground transition-colors duration-300">
       <div className="w-80 border-r flex flex-col bg-card">
         <div className="p-4 border-b space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              {/* Кликабельное название "MIN" */}
-              <h1 
-                className="font-bold text-xl cursor-pointer hover:opacity-70 transition-opacity bg-gradient-to-r from-primary to-primary/60 bg-clip-text text-transparent"
-                onClick={() => setIsAboutOpen(true)}
-              >
+              <h1 className="font-bold text-xl cursor-pointer hover:opacity-70 transition-opacity bg-gradient-to-r from-primary to-primary/60 bg-clip-text text-transparent" onClick={() => setIsAboutOpen(true)}>
                 {t('appName')}
               </h1>
             </div>
             <div className="flex items-center gap-1">
+              <ThemeToggle />
               <LanguageSwitcher />
               <Button variant="ghost" size="icon" onClick={() => setShowProfile(true)}><User className="h-5 w-5" /></Button>
               <Button variant="ghost" size="icon" onClick={logout}><LogOut className="h-5 w-5" /></Button>
@@ -259,34 +258,22 @@ const AppContent: React.FC = () => {
           </div>
         </div>
         <div className="flex-1 overflow-hidden">
-          <ChatList
-            chats={contacts}
-            selectedChatId={selectedChat ? contacts.find(c => c.username === selectedChat)?.id || null : null}
-            onSelectChat={handleSelectChat}
-          />
+          <ChatList chats={contacts} selectedChatId={selectedChat ? contacts.find(c => c.username === selectedChat)?.id || null : null} onSelectChat={handleSelectChat} />
         </div>
       </div>
       <div className="flex-1 flex flex-col relative">
         {selectedChat ? (
-          <ChatArea
-            key={selectedChat} 
-            recipient={selectedChat}
-            currentUserId={user.id}
-            currentUser={user.username}
-            contacts={contacts}
-            updateContactLastMessage={updateContactLastMessage}
-          />
+          <ChatArea key={selectedChat} recipient={selectedChat} currentUserId={user.id} currentUser={user.username} contacts={contacts} updateContactLastMessage={updateContactLastMessage} />
         ) : (
-          <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground bg-muted/20">
-            <div className="w-24 h-24 mb-4 opacity-20 bg-primary/20 rounded-full flex items-center justify-center">
-              <img src="/vite.svg" alt="Logo" className="w-12 h-12 grayscale" />
+          <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground bg-muted/10">
+            <div className="w-24 h-24 mb-6 bg-primary/10 rounded-full flex items-center justify-center text-primary/40 shadow-inner">
+              <MessageCircle className="w-12 h-12" />
             </div>
-            <p className="text-lg">{t('chat.selectChat')}</p>
+            <p className="text-lg font-medium text-foreground/70">{t('chat.selectChat')}</p>
           </div>
         )}
       </div>
       
-      {/* Диалоги и модалки */}
       <NewChatDialog isOpen={isNewChatOpen} onClose={() => setIsNewChatOpen(false)} onChatCreated={(u) => { setSelectedChat(u); setTimeout(() => send('GET_CHATS'), 300); }} existingChats={contacts.map(c => c.username)} />
       <CreateGroupDialog isOpen={isCreateGroupOpen} onClose={() => setIsCreateGroupOpen(false)} onGroupCreated={(id, name) => { setSelectedChat(`g:${id}:${name}`); send('GET_CHATS'); }} />
       <AboutDialog isOpen={isAboutOpen} onClose={() => setIsAboutOpen(false)} />
@@ -297,17 +284,19 @@ const AppContent: React.FC = () => {
 
 function App() {
   return (
-    <LanguageProvider>
-      <SocketProvider>
-        <E2EEProvider>
-          <AuthProvider>
-            <GroupE2EEProvider>
-              <AppContent />
-            </GroupE2EEProvider>
-          </AuthProvider>
-        </E2EEProvider>
-      </SocketProvider>
-    </LanguageProvider>
+    <ThemeProvider>
+      <LanguageProvider>
+        <SocketProvider>
+          <E2EEProvider>
+            <AuthProvider>
+              <GroupE2EEProvider>
+                <AppContent />
+              </GroupE2EEProvider>
+            </AuthProvider>
+          </E2EEProvider>
+        </SocketProvider>
+      </LanguageProvider>
+    </ThemeProvider>
   );
 }
 
