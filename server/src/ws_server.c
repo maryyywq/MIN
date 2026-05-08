@@ -150,6 +150,9 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
             state->fd = -1;
             state->wsi = wsi;
             
+            // Initialize the mutex for thread-safe message transmission
+            pthread_mutex_init(&state->write_lock, NULL);
+            
             // Assign a dedicated database connection to this client
             state->db_conn = db_connect(config.db_conninfo);
             if (!state->db_conn) return -1; // Instruct LWS to drop the connection
@@ -210,6 +213,9 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
                     free(state->ws_buffer);
                     state->ws_buffer = NULL;
                 }
+
+                // Destroy the transmission mutex
+                pthread_mutex_destroy(&state->write_lock);
             }
             break;
 
@@ -253,14 +259,12 @@ void* ws_server_thread(void *arg) {
     info.gid = -1;
     info.uid = -1;
     info.max_http_header_data = 32768;
+    
+    // Ensure both receive and transmit buffers are large enough for file sharing
     info.pt_serv_buf_size = 25 * 1024 * 1024;
 
     // Enable secure connections globally
     info.options |= LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
-    
-    // Force HTTP/1.1 negotiation. 
-    // HTTP/2 enforces strict frame size limits that conflict with our large file payloads.
-    info.alpn = "http/1.1"; 
 
     // Define the paths to the SSL certificate and private key
     info.ssl_cert_filepath = "cert.pem"; 

@@ -32,7 +32,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const applyProfileJson = (jsonStr: string) => {
     try {
       const profile = JSON.parse(jsonStr);
-      setUser(prev => prev ? { ...prev, displayName: profile.display_name, avatar: getServerUrl(profile.avatar_url) } : prev);
+      setUser(prev => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          displayName: profile.display_name,
+          avatar: getServerUrl(profile.avatar_url)
+        };
+      });
     } catch (e) {}
   };
 

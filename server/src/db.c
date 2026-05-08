@@ -324,6 +324,12 @@ bool db_update_public_key(PGconn *conn, int user_id, const char *public_key) {
  * The most complex query: Combines private and group chats into one unified list.
  * Uses LATERAL JOIN to fetch only the very latest message for each chat room.
  */
+/*
+ * The most complex query: Combines private and group chats into one unified list.
+ * Uses LATERAL JOIN to fetch only the very latest message for each chat room.
+ * OPTIMIZED: If the last message is a file, we strip the heavy Base64 payload 
+ * and only send the [E2E_META...] prefix to save network bandwidth.
+ */
 char* db_get_chats(PGconn *conn, int user_id) {
     char stmt[4096];
     snprintf(stmt, sizeof(stmt),
@@ -334,14 +340,23 @@ char* db_get_chats(PGconn *conn, int user_id) {
         "CASE WHEN pc.user1_id = %d THEN u2.status ELSE u1.status END AS other_status, "
         "CASE WHEN pc.user1_id = %d THEN u2.last_seen ELSE u1.last_seen END AS other_last_seen, "
         "msg.id AS last_msg_id, msg.sender_id AS last_sender_id, "
-        "msg.content AS last_content, "
+        
+        "CASE WHEN msg.content LIKE '[E2E_META:%%' THEN SPLIT_PART(msg.content, ']', 1) || ']' "
+        "     WHEN msg.content LIKE '[E2E_FILE:%%' THEN SPLIT_PART(msg.content, ']', 1) || ']' "
+        "     ELSE msg.content END AS last_content, "
+        
         "msg.sent_at AS last_sent_at, msg.edited_at AS last_edited_at, msg.deleted AS last_deleted, 'private' AS chat_type "
         "FROM private_chats pc JOIN users u1 ON pc.user1_id = u1.id JOIN users u2 ON pc.user2_id = u2.id "
         "LEFT JOIN LATERAL (SELECT id, sender_id, content, sent_at, edited_at, deleted FROM messages WHERE chat_type = 'private' AND chat_id = pc.id ORDER BY sent_at DESC LIMIT 1) msg ON true "
         "WHERE pc.user1_id = %d OR pc.user2_id = %d "
         "UNION ALL "
         "SELECT gc.id, NULL AS other_username, gc.name AS other_display_name, gc.avatar_url AS other_avatar_url, 'online' AS other_status, NULL AS other_last_seen, "
-        "gmsg.id AS last_msg_id, gmsg.sender_id AS last_sender_id, gmsg.content AS last_content, "
+        "gmsg.id AS last_msg_id, gmsg.sender_id AS last_sender_id, "
+        
+        "CASE WHEN gmsg.content LIKE '[E2E_META:%%' THEN SPLIT_PART(gmsg.content, ']', 1) || ']' "
+        "     WHEN gmsg.content LIKE '[E2E_FILE:%%' THEN SPLIT_PART(gmsg.content, ']', 1) || ']' "
+        "     ELSE gmsg.content END AS last_content, "
+        
         "gmsg.sent_at AS last_sent_at, gmsg.edited_at AS last_edited_at, gmsg.deleted AS last_deleted, 'group' AS chat_type "
         "FROM group_chats gc JOIN group_members gm ON gc.id = gm.group_id AND gm.user_id = %d "
         "LEFT JOIN LATERAL (SELECT id, sender_id, content, sent_at, edited_at, deleted FROM messages WHERE chat_type = 'group' AND chat_id = gc.id ORDER BY sent_at DESC LIMIT 1) gmsg ON true "

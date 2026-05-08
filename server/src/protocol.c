@@ -134,10 +134,14 @@ void broadcast_message_update(PGconn *db, int msg_id, int sender_id) {
 
 /*
  * Low-level transmission function.
- * Routes the raw data buffer to either the legacy TCP socket or the secure WebSocket.
+ * Handles massive payloads (like E2E files) by properly splitting them into
+ * WebSocket Continuation Frames, preventing the "Invalid frame header" crash.
  */
 static void send_raw(client_state_t *state, const char *data, size_t len) {
+    pthread_mutex_lock(&state->write_lock);
+
     if (state->fd != -1) {
+        // Raw TCP handling
         size_t total = 0;
         while (total < len) {
             ssize_t s = send(state->fd, data + total, len - total, 0);
@@ -145,15 +149,57 @@ static void send_raw(client_state_t *state, const char *data, size_t len) {
             total += s;
         }
     } else if (state->wsi) {
-        // Libwebsockets requires LWS_PRE padding before the actual payload
-        unsigned char *buf = malloc(LWS_PRE + len);
-        if (!buf) return;
-        memcpy(buf + LWS_PRE, data, len);
-        lws_write(state->wsi, buf + LWS_PRE, len, LWS_WRITE_TEXT);
-        free(buf);
-    }
-}
+        // Secure WebSocket handling with proper fragmentation
+        size_t chunk_size = 64 * 1024; // 64 KB per frame (Standard safe WebSocket size)
+        unsigned char *buf = malloc(LWS_PRE + chunk_size);
+        
+        if (buf) {
+            size_t sent = 0;
+            bool is_first = true;
 
+            while (sent < len) {
+                size_t to_send = len - sent;
+                if (to_send > chunk_size) {
+                    to_send = chunk_size;
+                }
+
+                memcpy(buf + LWS_PRE, data + sent, to_send);
+
+                // Determine the correct WebSocket flag for this chunk
+                int flags = 0;
+                
+                if (is_first && (sent + to_send >= len)) {
+                    // Single small message fits entirely in one chunk
+                    flags = LWS_WRITE_TEXT;
+                } else if (is_first) {
+                    // First chunk of a large message
+                    flags = LWS_WRITE_TEXT | LWS_WRITE_NO_FIN;
+                    is_first = false;
+                } else if (sent + to_send >= len) {
+                    // Final chunk of a large message
+                    flags = LWS_WRITE_CONTINUATION;
+                } else {
+                    // Middle chunk of a large message
+                    flags = LWS_WRITE_CONTINUATION | LWS_WRITE_NO_FIN;
+                }
+
+                // Write to socket
+                int n = lws_write(state->wsi, buf + LWS_PRE, to_send, flags);
+                if (n < 0) {
+                    logger_write("[ERROR] WebSocket write failed during fragmentation");
+                    break;
+                }
+
+                sent += to_send;
+            }
+            free(buf);
+        } else {
+            logger_write("[ERROR] Failed to allocate memory for WebSocket transmission");
+        }
+    }
+    
+    pthread_mutex_unlock(&state->write_lock);
+}
 /*
  * High-level response sender.
  * Concatenates the status code and message payload, appending a newline,

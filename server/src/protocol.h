@@ -3,6 +3,7 @@
 
 #include <libpq-fe.h>
 #include <libwebsockets.h>
+#include <pthread.h>
 
 /*
  * Client State Structure
@@ -20,6 +21,8 @@ typedef struct client_state {
     char *ws_buffer;            // Dynamic buffer for accumulating fragmented WebSocket frames
     size_t ws_buffer_len;       // Current length of the data inside ws_buffer
     size_t ws_buffer_capacity;  // Total allocated memory size for ws_buffer
+
+    pthread_mutex_t write_lock; // Thread to write safely
 } client_state_t;
 
 /*

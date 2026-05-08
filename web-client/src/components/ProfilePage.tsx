@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSocket } from '@/contexts/SocketContext';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -36,7 +37,10 @@ type PasswordFormData = z.infer<typeof passwordSchema>;
 
 export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
   const { user, updateProfile, changePassword } = useAuth();
+  
+  const { on, off, send } = useSocket(); 
   const { t } = useLanguage();
+  
   const [isChangingPassword, setIsChangingPassword] = useState(false);
   const [avatarPreview, setAvatarPreview] = useState<string | undefined>(user?.avatar);
   const [isUploading, setIsUploading] = useState(false);
@@ -61,6 +65,33 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
     }
   }, [user, profileForm]);
 
+  useEffect(() => {
+    const handleOk = (payload: string) => {
+      if (payload.includes('Profile updated')) {
+        toast.success(t('profile.updateSuccess'));
+        setIsUploading(false);
+        profileForm.reset({}, { keepValues: true }); 
+        
+        send('GET_PROFILE'); 
+      }
+    };
+
+    const handleError = (payload: string) => {
+      if (payload.includes('Update failed')) {
+        toast.error(t('profile.updateError'));
+        setIsUploading(false);
+      }
+    };
+
+    on('OK', handleOk);
+    on('ERROR', handleError);
+
+    return () => {
+      off('OK', handleOk);
+      off('ERROR', handleError);
+    };
+  }, [on, off, send, t, profileForm]);
+
   const passwordForm = useForm<PasswordFormData>({
     resolver: zodResolver(passwordSchema),
     defaultValues: {
@@ -77,10 +108,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
         displayName: data.displayName,
         avatar: data.avatar 
       });
-      toast.success(t('profile.updateSuccess'));
     } catch (error) {
-      toast.error(t('profile.updateError'));
-    } finally {
       setIsUploading(false);
     }
   };
