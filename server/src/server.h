@@ -1,32 +1,46 @@
 #ifndef SERVER_H
+// Защита от двойного включения: если SERVER_H ещё не определён, определяем его и продолжаем.
 #define SERVER_H
 
 #include <stdbool.h>
+// Подключаем stdbool.h для использования типа bool (true/false) в глобальном флаге и возвратах.
 
 /*
- * Initializes the TCP server socket.
- * Creates the socket, sets reusable address options, binds it to the specified port,
- * and starts listening for incoming connections.
- * Returns the server socket file descriptor on success, or -1 on failure.
+ * Инициализирует TCP-серверный сокет.
+ * Создаёт сокет, устанавливает опцию повторного использования адреса (SO_REUSEADDR),
+ * привязывает его к указанному порту и переводит в режим прослушивания.
+ * Параметры:
+ *   port    — номер порта, на котором сервер будет принимать соединения.
+ *   backlog — максимальный размер очереди ожидающих соединений (передаётся в listen()).
+ * Возвращает:
+ *   файловый дескриптор серверного сокета при успехе, -1 при ошибке.
  */
 int server_init(int port, int backlog);
 
 /*
- * The main execution loop for the TCP server.
- * Blocks and waits for incoming client connections. Once a connection is accepted,
- * it passes the client socket to the thread pool for asynchronous processing.
+ * Основной цикл выполнения TCP-сервера.
+ * Блокируется и ожидает входящие клиентские соединения в бесконечном цикле.
+ * Как только соединение принято, передаёт клиентский сокет в пул потоков
+ * для асинхронной обработки (thread_pool_add_task).
+ * Цикл продолжается, пока глобальный флаг server_running истинен.
  */
 void server_run(int server_fd);
 
 /*
- * Signals the server to stop accepting new connections and begin a graceful shutdown.
+ * Сигнализирует серверу о необходимости остановки приёма новых соединений
+ * и начала корректного завершения работы.
+ * Устанавливает глобальный флаг server_running в false.
  */
 void server_shutdown(void);
 
 /*
- * Global flag controlling the main server loop.
- * Declared volatile to ensure memory visibility across different threads and signal handlers.
+ * Глобальный флаг, управляющий основным циклом сервера.
+ * Объявлен как volatile, чтобы гарантировать видимость изменений
+ * между разными потоками и из обработчика сигналов (компилятор не будет
+ * оптимизировать чтение этого флага в циклах).
+ * Определяется в одном из .c-файлов (обычно в main.c).
  */
 extern volatile bool server_running;
 
 #endif
+// Конец защиты от двойного включения.

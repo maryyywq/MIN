@@ -5,37 +5,38 @@
 #include "config.h"
 
 /*
- * Helper function to trim leading and trailing whitespace from a string.
- * It modifies the original string in place and returns a pointer to the 
- * first non-whitespace character.
+ * Вспомогательная функция для удаления начальных и конечных пробелов в строке.
+ * Изменяет исходную строку и возвращает указатель на первый значимый символ.
  */
 static char* trim(char *str) {
-    // Skip leading whitespace characters
+    // Пропускаем все пробельные символы в начале строки
     while (isspace((unsigned char)*str)) str++;
     
+    // Если после пропуска дошли до конца — строка пуста
     if (*str == 0) return str;
     
-    // Trim trailing whitespace by moving the null terminator backwards
-    char *end = str + strlen(str) - 1;
+    // Удаляем пробельные символы в конце, сдвигая нуль-терминатор влево
+    char *end = str + strlen(str) - 1;   // указатель на последний символ
     while (end > str && isspace((unsigned char)*end)) end--;
-    end[1] = '\0';
+    end[1] = '\0';                       // обрезаем строку после последнего значимого символа
     
     return str;
 }
 
 /*
- * Loads server configuration from a key-value text file.
- * If the file is missing or a key is not specified, safe default values are used.
- * Lines starting with '#' or containing '#' are treated as comments and ignored.
+ * Загружает конфигурацию сервера из текстового файла формата «ключ = значение».
+ * Если файл отсутствует или какой-то ключ не задан, используются безопасные значения по умолчанию.
+ * Строки, начинающиеся с '#' или содержащие '#', считаются комментариями и игнорируются.
  */
 bool config_load(const char *filename, server_config_t *cfg) {
+    // Открываем файл конфигурации для чтения
     FILE *f = fopen(filename, "r");
     if (!f) {
-        perror("fopen config error");
+        perror("fopen config error");   // выводим системное сообщение об ошибке
         return false;
     }
 
-    // Initialize with safe fallback default values
+    // Устанавливаем безопасные значения по умолчанию (fallback)
     cfg->port = 8080;
     cfg->ws_port = 8081;
     cfg->thread_pool_size = 10;
@@ -43,28 +44,28 @@ bool config_load(const char *filename, server_config_t *cfg) {
     strcpy(cfg->db_conninfo, "dbname=messenger user=postgres password=postgres host=localhost");
     strcpy(cfg->log_file, "server.log");
 
-    char line[256];
+    char line[256];   // буфер для чтения строк файла
     
-    // Parse the configuration file line by line
+    // Читаем файл построчно
     while (fgets(line, sizeof(line), f)) {
-        // Strip out comments (ignore everything after the '#' character)
+        // Отсекаем комментарии: всё, что идёт после символа '#', удаляем
         char *comment = strchr(line, '#');
         if (comment) *comment = '\0';
 
-        // Trim the line to handle blank lines and indentation
+        // Удаляем начальные и конечные пробелы в строке
         char *key = trim(line);
-        if (*key == '\0') continue;
+        if (*key == '\0') continue;   // пустая строка — пропускаем
 
-        // Find the '=' delimiter separating the key and the value
+        // Ищем разделитель '=' между ключом и значением
         char *value = strchr(key, '=');
-        if (!value) continue;
+        if (!value) continue;          // нет '=' — строка некорректна, пропускаем
         
-        // Split the string and trim both the key and the extracted value
+        // Разделяем строку на ключ и значение (заменяем '=' на '\0')
         *value++ = '\0';
-        key = trim(key);
-        value = trim(value);
+        key = trim(key);               // очищаем ключ от лишних пробелов
+        value = trim(value);           // очищаем значение от лишних пробелов
 
-        // Map the parsed keys to the configuration structure fields
+        // Сопоставляем распарсенный ключ с полями структуры конфигурации
         if (strcmp(key, "port") == 0) {
             cfg->port = atoi(value);
         } else if (strcmp(key, "ws_port") == 0) {
@@ -74,9 +75,13 @@ bool config_load(const char *filename, server_config_t *cfg) {
         } else if (strcmp(key, "max_clients") == 0) {
             cfg->max_clients = atoi(value);
         } else if (strcmp(key, "db_conninfo") == 0) {
+            // Копируем строку подключения к БД с ограничением длины, чтобы не переполнить буфер
             strncpy(cfg->db_conninfo, value, sizeof(cfg->db_conninfo) - 1);
+            // Принудительно добавляем завершающий нуль (strncpy не делает этого, если строка длиннее буфера)
+            cfg->db_conninfo[sizeof(cfg->db_conninfo) - 1] = '\0';
         } else if (strcmp(key, "log_file") == 0) {
             strncpy(cfg->log_file, value, sizeof(cfg->log_file) - 1);
+            cfg->log_file[sizeof(cfg->log_file) - 1] = '\0';
         }
     }
     

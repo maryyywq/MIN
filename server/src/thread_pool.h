@@ -1,41 +1,51 @@
 #ifndef THREAD_POOL_H
+// Защита от двойного включения: если THREAD_POOL_H ещё не определён, определяем его и продолжаем.
 #define THREAD_POOL_H
 
 #include <stddef.h>
+// Подключаем stddef.h для использования типа size_t в структуре очереди.
+
 #include <pthread.h>
+// Подключаем pthread.h для работы с потоками, мьютексами и условными переменными.
 
 /*
- * Thread-safe circular queue structure for managing pending client connections.
- * It uses a mutex for thread synchronization and a condition variable 
- * to notify sleeping threads when new tasks arrive.
+ * Потокобезопасная структура кольцевой очереди для управления ожидающими клиентскими подключениями.
+ * Использует мьютекс для синхронизации доступа и условную переменную для оповещения
+ * спящих потоков о появлении новых задач.
  */
 typedef struct {
-    int *sockets;           // Array holding the client file descriptors
-    size_t capacity;        // Maximum number of items the queue can hold
-    size_t size;            // Current number of items in the queue
-    size_t head;            // Index of the front of the queue (pop from here)
-    size_t tail;            // Index of the back of the queue (push to here)
-    pthread_mutex_t mutex;  // Mutex for locking the queue structure
-    pthread_cond_t cond;    // Condition variable to wake up idle worker threads
+    int *sockets;           // Массив файловых дескрипторов (сокетов) клиентов.
+    size_t capacity;        // Максимальное количество элементов, которое может хранить очередь.
+    size_t size;            // Текущее количество элементов в очереди.
+    size_t head;            // Индекс начала очереди (откуда извлекаем элементы).
+    size_t tail;            // Индекс конца очереди (куда добавляем элементы).
+    pthread_mutex_t mutex;  // Мьютекс для блокировки очереди при многопоточном доступе.
+    pthread_cond_t cond;    // Условная переменная для пробуждения ожидающих рабочих потоков.
 } task_queue_t;
 
 /*
- * Initializes the thread pool and starts the worker threads.
- * Allocates necessary memory and prepares the task queue.
+ * Инициализирует пул потоков и запускает рабочие потоки.
+ * Выделяет необходимую память и подготавливает очередь задач.
+ * Параметры:
+ *   num_threads     — количество создаваемых рабочих потоков.
+ *   max_queue_size  — максимальный размер очереди ожидающих задач.
  */
 void thread_pool_init(size_t num_threads, size_t max_queue_size);
 
 /*
- * Pushes a new client socket descriptor into the task queue.
- * Wakes up an idle worker thread to process the new connection.
+ * Добавляет новый клиентский сокет в очередь задач.
+ * Пробуждает один из бездействующих рабочих потоков для обработки нового подключения.
+ * Параметр:
+ *   client_fd — файловый дескриптор подключённого клиента.
  */
 void thread_pool_add_task(int client_fd);
 
 /*
- * Gracefully shuts down the thread pool.
- * Signals all threads to exit, waits for them to finish processing,
- * and releases all allocated memory.
+ * Корректно завершает работу пула потоков.
+ * Сигнализирует всем потокам о необходимости завершения, ожидает их окончания,
+ * и освобождает всю выделенную память.
  */
 void thread_pool_destroy(void);
 
 #endif
+// Конец защиты от двойного включения.

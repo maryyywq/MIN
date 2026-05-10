@@ -1,61 +1,84 @@
 #ifndef PROTOCOL_H
+// Защита от двойного включения: если PROTOCOL_H ещё не определён, определяем его и продолжаем.
 #define PROTOCOL_H
 
 #include <libpq-fe.h>
+// Подключаем заголовочный файл libpq для работы с PostgreSQL (типы PGconn, PGresult и т.д.)
+
 #include <libwebsockets.h>
+// Подключаем libwebsockets — библиотеку для работы с WebSocket (типы struct lws и функции)
+
 #include <pthread.h>
+// Подключаем pthreads для работы с потоками и мьютексами (pthread_mutex_t)
 
 #define MAX_OUT_QUEUE 100
+// Максимальный размер очереди исходящих сообщений для WebSocket-соединения.
+// Используется для предотвращения переполнения при интенсивной отправке (например, большие E2E файлы).
 
 /*
- * Client State Structure
- * Holds all necessary information for an active connection.
- * This structure is designed to be protocol-agnostic, supporting both
- * raw TCP sockets (via 'fd') and Secure WebSockets (via 'wsi').
+ * Структура состояния клиента.
+ * Хранит всю необходимую информацию для активного подключения.
+ * Спроектирована как протоколо-независимая, поддерживает как обычные TCP-сокеты (через fd),
+ * так и защищённые WebSocket-соединения (через wsi).
  */
 typedef struct client_state {
-    int fd;                     // File descriptor for legacy raw TCP connections
-    struct lws *wsi;            // Libwebsockets instance pointer for WSS connections
-    int user_id;                // Database ID of the authenticated user (0 if guest)
-    char login[64];             // Username of the authenticated user
-    PGconn *db_conn;            // Dedicated PostgreSQL connection for this client
+    int fd;                     // Файловый дескриптор для обычных TCP-соединений (не WebSocket).
+                                // -1, если используется WebSocket.
     
-    char *ws_buffer;            // Dynamic buffer for accumulating fragmented WebSocket frames
-    size_t ws_buffer_len;       // Current length of the data inside ws_buffer
-    size_t ws_buffer_capacity;  // Total allocated memory size for ws_buffer
+    struct lws *wsi;            // Указатель на экземпляр libwebsockets для WSS-соединений.
+                                // NULL, если используется TCP.
+    
+    int user_id;                // ID пользователя в базе данных после успешного LOGIN.
+                                // 0 означает неаутентифицированное состояние (гость).
+    
+    char login[64];             // Логин (username) аутентифицированного пользователя.
+                                // Используется для логирования и уведомлений.
+    
+    PGconn *db_conn;            // Собственное подключение к PostgreSQL для этого клиента.
+                                // Создаётся при установке соединения и закрывается при отключении.
+    
+    char *ws_buffer;            // Динамический буфер для накопления фрагментированных WebSocket-фреймов.
+                                // Используется только для WebSocket-режима.
+    
+    size_t ws_buffer_len;       // Текущая длина данных внутри ws_buffer (количество байт).
+    
+    size_t ws_buffer_capacity;  // Общий выделенный размер памяти для ws_buffer (ёмкость).
 
-    // A circular buffer queue to hold outgoing messages.
-    // This prevents Libwebsockets from choking on massive E2E files 
-    // when multiple threads try to write simultaneously.
-    char *out_queue[MAX_OUT_QUEUE];
-    size_t out_queue_len[MAX_OUT_QUEUE];
-    int out_head;
-    int out_tail;
+    // Кольцевая буферная очередь для исходящих сообщений.
+    // Предотвращает переполнение Libwebsockets при одновременной записи из нескольких потоков,
+    // особенно при передаче больших E2E-файлов.
+    char *out_queue[MAX_OUT_QUEUE];   // Массив указателей на буферы сообщений.
+    size_t out_queue_len[MAX_OUT_QUEUE]; // Длина каждого сообщения в очереди.
+    int out_head;               // Индекс головы очереди (откуда забираем сообщения для отправки).
+    int out_tail;               // Индекс хвоста очереди (куда добавляем новые сообщения).
 
-    pthread_mutex_t write_lock; // Thread to write safely
+    pthread_mutex_t write_lock; // Мьютекс для потокобезопасной записи в сокет / WebSocket.
+                                // Защищает доступ к fd/wsi и очередям.
 } client_state_t;
 
 /*
- * Main Command Router
- * Parses the incoming text command from the client, identifies the requested 
- * action (e.g., LOGIN, SEND, CREATE_GROUP), interacts with the database, 
- * and sends the appropriate response back to the client.
- * Modifies the input 'cmd' string in place during tokenization.
+ * Главный маршрутизатор команд.
+ * Разбирает входящую текстовую команду от клиента, определяет запрошенное действие
+ * (например, LOGIN, SEND, CREATE_GROUP), взаимодействует с базой данных
+ * и отправляет соответствующий ответ обратно клиенту.
+ * Изменяет входную строку cmd в процессе токенизации (strtok_r).
  */
 void process_command(client_state_t *state, char *cmd);
 
 /*
- * Response Formatter and Sender
- * Formats a status and an optional message into a single string (e.g., "OK Success\n")
- * and writes it to the appropriate client stream (TCP or WebSocket).
+ * Форматировщик и отправитель ответов.
+ * Форматирует строку статуса и опциональное сообщение в единую строку "status message\n"
+ * и записывает её в соответствующий поток клиента (TCP или WebSocket).
  */
 void send_response(client_state_t *state, const char *status, const char *message);
 
 /*
- * TCP Client Handler
- * The entry point for threads managing raw TCP connections.
- * It initializes the client state, handles the receive loop, and cleans up upon disconnect.
+ * Обработчик TCP-клиента.
+ * Точка входа для потоков, обслуживающих обычные TCP-соединения.
+ * Инициализирует состояние клиента, запускает цикл приёма команд,
+ * выполняет очистку при отключении.
  */
 void* handle_client(void *arg);
 
 #endif
+// Конец защиты от двойного включения.

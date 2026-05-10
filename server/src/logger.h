@@ -1,22 +1,32 @@
 #ifndef LOGGER_H
+// Защита от двойного включения: если LOGGER_H ещё не определён, определяем его и продолжаем.
 #define LOGGER_H
 
 /* 
- * Initializes the logging system by opening or creating the specified log file 
- * in append mode. Must be called before any logging occurs.
+ * Инициализирует систему логирования: открывает или создаёт указанный файл лога
+ * в режиме добавления (append). Должна быть вызвана до любого логирования.
+ *
+ * Параметр:
+ *   filename — путь к файлу, в который будут записываться сообщения.
  */
 void logger_init(const char *filename);
 
 /* 
- * Writes a formatted message to the log file. 
- * Automatically prepends the current timestamp to the message.
- * This function is thread-safe and can be called concurrently from multiple threads.
+ * Записывает форматированное сообщение в лог-файл.
+ * Автоматически добавляет текущую временную метку в начало сообщения.
+ * Функция потокобезопасна и может вызываться одновременно из нескольких потоков.
+ *
+ * Параметры:
+ *   format — форматная строка (аналогично printf),
+ *   ...    — переменное количество аргументов для форматирования.
  */
 void logger_write(const char *format, ...);
 
 /* 
- * Safely flushes and closes the active log file.
+ * Безопасно сбрасывает буферы и закрывает активный лог-файл.
+ * После вызова этой функции дальнейшие попытки записи в лог игнорируются.
  */
 void logger_close(void);
 
 #endif
+// Конец защиты от двойного включения.

@@ -1,28 +1,49 @@
 #ifndef CONFIG_H
+// Защита от двойного включения: если CONFIG_H ещё не определён, то определяем его и продолжаем.
+// Если этот заголовочный файл уже был включён где-то выше, препроцессор пропустит всё содержимое до #endif.
 #define CONFIG_H
 
 #include <stdbool.h>
 
 /*
- * Structure representing the global server configuration.
- * These values are populated from the configuration file at startup.
+ * Структура, представляющая глобальную конфигурацию сервера.
+ * Эти значения заполняются из конфигурационного файла при запуске сервера.
  */
 typedef struct {
-    int port;               // TCP port
-    int ws_port;            // Port used for Secure WebSocket (WSS) and HTTPS connections
-    int thread_pool_size;   // Number of worker threads handling background tasks
-    int max_clients;        // Maximum number of concurrent client connections allowed
-    char db_conninfo[256];  // PostgreSQL connection string (DSN)
-    char log_file[256];     // Path to the server output log file
+    int port;               // Порт для обычного TCP-соединения (не шифрованного). Клиенты подключаются сюда по сокету.
+    int ws_port;            // Порт для защищённых WebSocket-соединений (WSS) и HTTPS.
+                            // На этом порту работает сервер libwebsockets с SSL/TLS.
+    int thread_pool_size;   // Количество рабочих потоков, которые обрабатывают входящие TCP-соединения.
+
+    int max_clients;        // Максимальное количество одновременных клиентских подключений.
+                            
+    char db_conninfo[256];  // Строка подключения к PostgreSQL (DSN — Data Source Name).
+                            // Пример: "dbname=messenger user=postgres password=postgres host=localhost".
+    char log_file[256];     // Путь к файлу, в который сервер будет записывать логи.
+                            // Логи содержат временные метки, ошибки, действия пользователей и т.д.
 } server_config_t;
 
-/* Global configuration instance accessible across different modules */
+/* 
+ * Глобальный экземпляр конфигурации, доступный из разных модулей.
+ * Объявляется как extern, а определяется в одном из .c-файлов (в main.c).
+ * Благодаря этому любая часть программы, включившая config.h, может читать текущие настройки.
+ */
 extern server_config_t config;
 
 /*
- * Parses the configuration file and populates the provided structure.
- * Returns true if the file was read successfully, or false if an error occurred.
+ * Функция загрузки конфигурации.
+ * Парсит текстовый файл с парами "ключ = значение", игнорирует комментарии после '#' и пустые строки.
+ * Заполняет переданную структуру cfg значениями из файла, а если каких-то ключей нет — оставляет значения по умолчанию.
+ *
+ * Параметры:
+ *   filename — путь к файлу конфигурации (например, "config.conf").
+ *   cfg      — указатель на структуру server_config_t, которую нужно заполнить.
+ *
+ * Возвращает:
+ *   true  — если файл успешно прочитан (даже если некоторые ключи отсутствуют).
+ *   false — если файл не удалось открыть или произошла критическая ошибка ввода-вывода.
  */
 bool config_load(const char *filename, server_config_t *cfg);
 
 #endif
+// Конец защиты от двойного включения.
