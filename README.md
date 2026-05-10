@@ -1,5 +1,9 @@
 # MIN Messenger
 
+README is available in different languages:
+* [en](https://github.com/maryyywq/MIN/blob/main/README.md)
+* [ru](https://github.com/maryyywq/MIN/blob/main/README.ru.md)
+
 **MIN** is a fast, privacy-first, zero-knowledge messenger.  
 It uses a custom multi-threaded C backend and a React frontend, communicating via a custom WebSocket protocol.  
 All messages and files are protected with end-to-end encryption (E2EE).
@@ -131,7 +135,7 @@ GRANT ALL PRIVILEGES ON DATABASE messenger TO admin;
 Import the schema:
 
 ```
-psql -U admin -d messenger -f schema.sql
+psql -U admin -d messenger -f script.sql
 ```
 
 ### 2. Backend Setup
@@ -147,7 +151,9 @@ Configure config.conf in the server directory:
 port = 8080
 ws_port = 8081
 thread_pool_size = 10
-db_conninfo = dbname=messenger user=admin password=123 host=localhost
+max_clients = 100
+db_conninfo = dbname=postgres user=admin password=123 host=localhost
+log_file = server.log
 ```
 
 Build and run the server:
