@@ -33,6 +33,28 @@ export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         } catch (e) {}
     }, []);
 
+    useEffect(() => {
+        const handleKeyUpdate = (payload: string) => {
+            const gid = parseInt(payload, 10);
+            if (!isNaN(gid)) {
+                groupKeysRef.current.delete(gid);
+                try {
+                    const stored = localStorage.getItem('groupKeys');
+                    if (stored) {
+                        const obj = JSON.parse(stored);
+                        delete obj[gid];
+                        localStorage.setItem('groupKeys', JSON.stringify(obj));
+                    }
+                } catch(e) {}
+                
+                send(`GET_GROUP_KEYS ${gid}`);
+            }
+        };
+
+        on('GROUP_KEY_UPDATED', handleKeyUpdate);
+        return () => off('GROUP_KEY_UPDATED', handleKeyUpdate);
+    }, [on, off, send]);
+
     const saveGroupKeyLocally = useCallback((groupId: number, keyBase64: string) => {
         groupKeysRef.current.set(groupId, keyBase64);
         try {
@@ -61,27 +83,18 @@ export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                     }
                     const keys = JSON.parse(payload);
                     const userIdStr = localStorage.getItem('current_user_id');
-                    if (!userIdStr) {
-                        resolve(null);
-                        return;
-                    }
-                    const userId = parseInt(userIdStr);
-                    const encryptedKey = keys[userId];
-                    if (!encryptedKey) {
-                        resolve(null);
-                        return;
-                    }
+                    if (!userIdStr) { resolve(null); return; }
+                    
+                    const encryptedKey = keys[userIdStr];
+                    if (!encryptedKey) { resolve(null); return; }
 
                     const { e2ee } = await import('@/services/e2ee');
                     await e2ee.init();
                     const privateKey = e2ee.getPrivateKey();
                     const publicKey = e2ee.getPublicKey();
 
-                    if (!privateKey || !publicKey) {
-                        resolve(null);
-                        return;
-                    }
-                    
+                    if (!privateKey || !publicKey) { resolve(null); return; }
+
                     const decrypted = sodium.crypto_box_seal_open(
                         sodium.from_base64(encryptedKey),
                         sodium.from_base64(publicKey),
@@ -92,8 +105,7 @@ export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                     saveGroupKeyLocally(groupId, keyBase64);
                     resolve(keyBase64);
                 } catch (error) {
-                    console.warn('Failed to decrypt group key (maybe wrong account?). Displaying as encrypted.');
-                    resolve(null);
+                    resolve(null); 
                 } finally {
                     off('GROUP_KEYS', handler);
                     pendingPromises.current.delete(groupId);
@@ -153,7 +165,7 @@ export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await sodium.ready;
         const key = await getGroupKey(groupId);
         
-        if (!key) return encryptedBase64;
+        if (!key) throw new Error('NO_KEY');
         
         try {
             const keyBytes = sodium.from_base64(key);
@@ -163,7 +175,7 @@ export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const plain = sodium.crypto_secretbox_open_easy(ciphertext, nonce, keyBytes);
             return sodium.to_string(plain);
         } catch (e) {
-            return encryptedBase64;
+            throw new Error('DECRYPT_FAILED');
         }
     }, [getGroupKey]);
 

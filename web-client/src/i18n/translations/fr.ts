@@ -32,8 +32,8 @@ export default {
     currentPassword: "Mot de passe actuel", newPassword: "Nouveau mot de passe", confirmPassword: "Confirmez le mot de passe",
     updatePassword: "Mettre à jour le mot de passe", passwordChanged: "Mot de passe modifié", passwordError: "Échec de la modification",
     clickToChangeAvatar: "Cliquez sur l'icône pour changer d'avatar", invalidImageType: "Veuillez sélectionner une image",
-    imageTooLarge: "L'image est trop volumineuse. Maximum 1 Mo", avatarNotImplemented: "Upload d'avatar indisponible",
+    imageTooLarge: "L'image est trop volumineuse. Maximum 10 Mo", avatarNotImplemented: "Upload d'avatar indisponible",
   },
   common: { loading: "Chargement...", cancel: "Annuler", saving: "Enregistrement..." },
-  about: { title: "À propos", description: "MIN est une messagerie rapide et sécurisée avec un chiffrement de bout en bout.", developer: "Développeur : @VictorNagibator", version: "Version : 1.0.0" }
+  about: { title: "À propos", description: "MIN est une messagerie rapide et sécurisée avec un chiffrement de bout en bout.", developer: "Développeur : @maryyywq", version: "Version : 1.0.0" }
 };

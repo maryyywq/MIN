@@ -32,13 +32,13 @@ export default {
     currentPassword: "Текущий пароль", newPassword: "Новый пароль", confirmPassword: "Подтвердите новый пароль",
     updatePassword: "Обновить пароль", passwordChanged: "Пароль успешно изменён", passwordError: "Не удалось изменить пароль",
     clickToChangeAvatar: "Нажмите на иконку камеры, чтобы изменить аватар", invalidImageType: "Пожалуйста, выберите изображение",
-    imageTooLarge: "Изображение слишком большое. Максимальный размер 1 МБ", avatarNotImplemented: "Загрузка аватара временно недоступна",
+    imageTooLarge: "Изображение слишком большое. Максимальный размер 10 МБ", avatarNotImplemented: "Загрузка аватара временно недоступна",
   },
   common: { loading: "Загрузка...", cancel: "Отмена", saving: "Сохранение..." },
   about: {
     title: "О приложении",
     description: "MIN — это быстрый и безопасный мессенджер с поддержкой End-to-End шифрования.",
-    developer: "Разработчик: @VictorNagibator",
+    developer: "Разработчик: @maryyywq",
     version: "Версия: 1.0.0"
   }
 };

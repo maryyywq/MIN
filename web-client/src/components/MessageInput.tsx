@@ -16,7 +16,7 @@ interface MessageInputProps {
   onReplyClick?: () => void;
 }
 
-const MAX_FILE_SIZE = 20 * 1024 * 1024; 
+const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 
 export const MessageInput: React.FC<MessageInputProps> = ({ onSend, disabled, editMsg, replyMsg, onCancelEdit, onReplyClick }) => {
   const [text, setText] = useState('');

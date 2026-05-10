@@ -32,8 +32,8 @@ export default {
     currentPassword: "Бягучы пароль", newPassword: "Новы пароль", confirmPassword: "Пацвердзіце новы пароль",
     updatePassword: "Абнавіць пароль", passwordChanged: "Пароль паспяхова зменены", passwordError: "Не ўдалося змяніць пароль",
     clickToChangeAvatar: "Націсніце на іконку камеры, каб змяніць аватар", invalidImageType: "Калі ласка, выберыце выяву",
-    imageTooLarge: "Выява занадта вялікая. Максімальны памер 1 МБ", avatarNotImplemented: "Загрузка аватара часова недаступная",
+    imageTooLarge: "Выява занадта вялікая. Максімальны памер 10 МБ", avatarNotImplemented: "Загрузка аватара часова недаступная",
   },
   common: { loading: "Загрузка...", cancel: "Скасаваць", saving: "Захаванне..." },
-  about: { title: "Пра праграму", description: "MIN — гэта хуткі і бяспечны месенджар з падтрымкай End-to-End шыфравання.", developer: "Распрацоўшчык: @VictorNagibator", version: "Версія: 1.0.0" }
+  about: { title: "Пра праграму", description: "MIN — гэта хуткі і бяспечны месенджар з падтрымкай End-to-End шыфравання.", developer: "Распрацоўшчык: @maryyywq", version: "Версія: 1.0.0" }
 };

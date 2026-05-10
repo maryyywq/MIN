@@ -1,7 +1,7 @@
 # MIN Messenger
 
 **MIN** is a fast, privacy-first, zero-knowledge messenger.  
-It uses a custom multi-threaded C backend and a modern React frontend, communicating via a custom WebSocket protocol.  
+It uses a custom multi-threaded C backend and a React frontend, communicating via a custom WebSocket protocol.  
 All messages and files are protected with end-to-end encryption (E2EE).
 
 ## Key Features
@@ -10,14 +10,14 @@ All messages and files are protected with end-to-end encryption (E2EE).
 - **End-to-End Encryption:** powered by `libsodium`. Supports asymmetric encryption for direct messages and sealed symmetric encryption for group chats.
 - **Encrypted File Sharing:** share images and documents up to 25 MB without exposing their content to the server.
 - **Optimistic UI:** fast emoji reactions, message editing, and deletion without waiting for server round-trips.
-- **Modern Frontend:** built with React, Tailwind CSS, and Framer Motion. Includes dark/light modes and smooth scroll-to-reply animations.
+- **Modern Frontend:** built with React, Tailwind CSS, and Framer Motion. Includes dark/light modes and smooth animations.
 - **Internationalization:** available in English, Russian, Belarusian, Kazakh, and French.
 
 ## Tech Stack
 
 ### Backend
 - **Language:** C (POSIX threads)
-- **Networking:** `libwebsockets` (WSS, HTTP/1.1), custom text-based protocol
+- **Networking:** `libwebsockets` (WSS), custom text-based protocol
 - **Cryptography:** `libsodium` (Argon2/Bcrypt for password hashing)
 - **Database:** PostgreSQL (`libpq` with parameterized queries)
 

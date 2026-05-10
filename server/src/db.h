@@ -155,6 +155,11 @@ char* db_get_group_keys(PGconn *conn, int group_id);
  */
 bool db_update_group_info(PGconn *conn, int gid, const char *name, const char *avatar);
 
+/*
+ * Get user's role in group.
+*/
+char* db_get_user_role_in_group(PGconn *conn, int group_id, int user_id);
+
 /* MESSAGE OPERATIONS */
 
 /* 

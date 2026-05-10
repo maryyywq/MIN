@@ -5,6 +5,8 @@
 #include <libwebsockets.h>
 #include <pthread.h>
 
+#define MAX_OUT_QUEUE 100
+
 /*
  * Client State Structure
  * Holds all necessary information for an active connection.
@@ -21,6 +23,14 @@ typedef struct client_state {
     char *ws_buffer;            // Dynamic buffer for accumulating fragmented WebSocket frames
     size_t ws_buffer_len;       // Current length of the data inside ws_buffer
     size_t ws_buffer_capacity;  // Total allocated memory size for ws_buffer
+
+    // A circular buffer queue to hold outgoing messages.
+    // This prevents Libwebsockets from choking on massive E2E files 
+    // when multiple threads try to write simultaneously.
+    char *out_queue[MAX_OUT_QUEUE];
+    size_t out_queue_len[MAX_OUT_QUEUE];
+    int out_head;
+    int out_tail;
 
     pthread_mutex_t write_lock; // Thread to write safely
 } client_state_t;

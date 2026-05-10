@@ -31,9 +31,7 @@ interface Message {
 interface ChatAreaProps {
   recipient: string;
   currentUserId: number;
-  currentUser?: string;
   contacts: any[];
-  updateContactLastMessage?: (username: string, lastMessage?: any) => void;
 }
 
 const PLAINTEXT_CACHE_PREFIX = 'plaintext_';
@@ -43,18 +41,32 @@ const decryptedImagesCache = new Map<number, string>();
 
 const AutoDecryptImage: React.FC<{ filename: string; encryptedBase64: string; keyBase64: string; nonceBase64: string; msgId: number }> = ({ filename, encryptedBase64, keyBase64, nonceBase64, msgId }) => {
   const [src, setSrc] = useState<string | null>(decryptedImagesCache.get(msgId) || null);
+  const [error, setError] = useState(false);
 
   useEffect(() => {
-    if (!src) {
+    let isMounted = true;
+
+    if (!src && !error) {
       fileEncryption.decryptFile(encryptedBase64, keyBase64, nonceBase64)
         .then(blob => {
+          if (!isMounted) return;
           const url = URL.createObjectURL(blob);
           decryptedImagesCache.set(msgId, url);
           setSrc(url);
         })
-        .catch(() => console.error("Error decrypting image"));
+        .catch(() => {
+          if (isMounted) setError(true);
+        });
     }
-  }, [encryptedBase64, keyBase64, nonceBase64, msgId, src]);
+
+    return () => {
+      isMounted = false;
+    };
+  }, [encryptedBase64, keyBase64, nonceBase64, msgId, src, error]);
+
+  if (error) {
+    return <div className="text-xs text-destructive border border-destructive p-2 rounded">Ошибка загрузки изображения</div>;
+  }
 
   if (!src) {
     return (
@@ -166,16 +178,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
                 }
             }
             
-            if (decMeta) {
+            if (decMeta && decMeta !== encMeta) {
                 const [name, mime, size, nonce, key] = decMeta.split('|');
                 content = `[E2E_FILE:${name}:${mime}:${size}:${nonce}:${key}]${fileB64}`;
             } else {
-                content = t('chat.decryptionError');
+                content = `🔒 ${t('chat.encryptedMessage')} (${t('chat.attachment')})`;
                 isSystem = true;
             }
           } else {
             if (chatInfo.type === 'group') {
-              if (groupKey) content = await decryptGroupMessage(chatInfo.id, content);
+              if (groupKey) {
+                  const dec = await decryptGroupMessage(chatInfo.id, content);
+                  if (dec === content) { content = t('chat.encryptedMessage'); isSystem = true; }
+                  else content = dec;
+              }
               else { content = t('chat.encryptedMessage'); isSystem = true; }
             } else {
               if (msg.sender_id === currentUserId) {
@@ -185,11 +201,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
               } else if (otherKey) {
                 // @ts-ignore
                 const { e2ee } = await import('@/services/e2ee');
-                content = e2ee.decryptMessage(content, otherKey);
+                const dec = e2ee.decryptMessage(content, otherKey);
+                if (dec === content) { content = t('chat.encryptedMessage'); isSystem = true; }
+                else content = dec;
               } else { content = t('chat.encryptedMessage'); isSystem = true; }
             }
           }
-        } catch (e) { content = t('chat.decryptionError'); isSystem = true; }
+        } catch (e) { 
+            content = msg.content.startsWith('[E2E_META:') ? `🔒 ${t('chat.encryptedMessage')} (${t('chat.attachment')})` : t('chat.decryptionError'); 
+            isSystem = true; 
+        }
         
         return { ...msg, content, isSystem, isDecrypted: true, rawContent: msg.rawContent || msg.content, forceRefresh: false };
       }));
@@ -239,6 +260,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
 
     const handleNewMsg = (s: string) => { if (s === recipient) loadHistory(); };
 
+    const handleKeyUpdate = (payload: string) => {
+        if (chatInfo.type === 'group' && chatInfo.id === parseInt(payload)) {
+             setTimeout(() => loadHistory(), 500); 
+        }
+    };
+
     on('HISTORY', handleHistory);
     on('GROUP_HISTORY', handleHistory);
     on('SENT', handleSyncId);
@@ -246,6 +273,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
     on('MESSAGE_UPDATED', loadHistory);
     on('GROUP_NEW_MESSAGE', loadHistory);
     on('NEW_MESSAGE', handleNewMsg);
+    on('GROUP_KEY_UPDATED', handleKeyUpdate); 
 
     return () => {
       off('HISTORY', handleHistory);
@@ -255,6 +283,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
       off('MESSAGE_UPDATED', loadHistory);
       off('GROUP_NEW_MESSAGE', loadHistory);
       off('NEW_MESSAGE', handleNewMsg);
+      off('GROUP_KEY_UPDATED', handleKeyUpdate);
     };
   }, [recipient, chatInfo.id, t]);
 
@@ -390,7 +419,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
     <div className="flex flex-col h-full bg-background" onClick={() => setContextMenu(null)}>
       <div className={cn("border-b px-4 py-3 flex items-center gap-3", chatInfo.type === 'group' && "cursor-pointer hover:bg-accent/50 transition-colors")} onClick={() => chatInfo.type === 'group' && setIsGroupSettingsOpen(true)}>
         <div className="w-10 h-10 rounded-full bg-primary/10 overflow-hidden shrink-0">
-          {chatInfo.avatar ? <img src={chatInfo.avatar} className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center font-bold text-primary">{chatInfo.name[0]}</div>}
+          {chatInfo.avatar ? <img src={getServerUrl(chatInfo.avatar)} className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center font-bold text-primary">{chatInfo.name[0]}</div>}
         </div>
         <div>
           <h2 className="font-semibold">{chatInfo.name}</h2>
@@ -472,7 +501,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({ recipient, currentUserId, co
                   ))}
                 </div>
                 
-                {contextMenu.message.content.match(/^\[E2E_FILE:(.+?):(.*?)\]([\s\S]*)$/) && (
+                {contextMenu.message.content.match(/^\[E2E_FILE:(.+?):(.*?):(\d+):(.+?):(.+?)\]([\s\S]*)$/) && (
                   <button className="w-full px-4 py-2 text-left hover:bg-accent flex items-center gap-2" onClick={() => {
                     const match = contextMenu.message.content.match(/^\[E2E_FILE:(.+?):(.*?):(\d+):(.+?):(.+?)\]([\s\S]*)$/);
                     if (match) {

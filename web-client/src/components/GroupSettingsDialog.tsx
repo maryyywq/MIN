@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSocket } from '@/contexts/SocketContext';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { useE2EE } from '@/contexts/E2EEContext';
@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/card';
 import { motion } from 'framer-motion';
-import { X, Camera, Search, UserMinus, LogOut } from 'lucide-react';
+import { X, Camera, Search, UserMinus, LogOut, ShieldCheck, RefreshCw } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { getServerUrl, debounce } from '@/lib/utils';
 import sodium from 'libsodium-wrappers';
@@ -31,8 +31,13 @@ export const GroupSettingsDialog: React.FC<GroupSettingsProps> = ({ isOpen, onCl
   const { send, on, off } = useSocket();
   const { t } = useLanguage();
   const { getPublicKeyForUser } = useE2EE();
-  const { getGroupKey } = useGroupE2EE();
+  const { getGroupKey, createAndDistributeGroupKey } = useGroupE2EE();
   const { user } = useAuth();
+
+  const isAdmin = useMemo(() => {
+    const me = members.find(m => m.id === user?.id);
+    return me?.role === 'admin';
+  }, [members, user]);
 
   useEffect(() => {
     if (isOpen) {
@@ -110,7 +115,7 @@ export const GroupSettingsDialog: React.FC<GroupSettingsProps> = ({ isOpen, onCl
     }
   };
 
-  const handleRemoveMember = (targetUsername: string) => {
+  const handleRemoveMember = async (targetUsername: string) => {
     send(`REMOVE_GROUP_MEMBER ${groupId} ${targetUsername}`);
     toast.success(t('chat.memberRemoved'));
     setTimeout(() => send(`GET_GROUP_MEMBERS ${groupId}`), 500);
@@ -148,37 +153,48 @@ export const GroupSettingsDialog: React.FC<GroupSettingsProps> = ({ isOpen, onCl
               ) : (
                 <div className="w-full h-full flex items-center justify-center text-3xl font-bold text-primary">{name[0]}</div>
               )}
-              <label className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 hover:opacity-100 cursor-pointer transition-opacity">
-                <Camera className="text-white" />
-                <input type="file" className="hidden" accept="image/*" onChange={handleFileChange} />
-              </label>
+              {isAdmin && (
+                <label className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 hover:opacity-100 cursor-pointer transition-opacity">
+                  <Camera className="text-white" />
+                  <input type="file" className="hidden" accept="image/*" onChange={handleFileChange} />
+                </label>
+              )}
             </div>
           </div>
 
           <div className="space-y-2">
             <label className="text-sm font-medium">{t('chat.groupName')}</label>
             <div className="flex gap-2">
-              <Input value={name} onChange={(e) => setName(e.target.value)} />
-              <Button onClick={handleSave}>{t('chat.save')}</Button>
+              <Input value={name} onChange={(e) => setName(e.target.value)} disabled={!isAdmin} />
+              {isAdmin && <Button onClick={handleSave}>{t('chat.save')}</Button>}
             </div>
           </div>
 
           <div className="border-t pt-4 space-y-2">
             <label className="text-sm font-medium">{t('chat.members')}</label>
             
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input className="pl-9" placeholder={t('chat.addMember')} value={searchQuery} onChange={e => setSearchQuery(e.target.value)} />
-            </div>
+            {isAdmin && (
+              <div className="relative">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                <Input className="pl-9" placeholder={t('chat.addMember')} value={searchQuery} onChange={e => setSearchQuery(e.target.value)} />
+              </div>
+            )}
             
-            {searchResults.length > 0 && searchQuery.length >= 2 && (
+            {isAdmin && searchResults.length > 0 && searchQuery.length >= 2 && (
               <div className="max-h-32 overflow-y-auto border rounded divide-y bg-background">
-                {searchResults.map(u => (
-                  <div key={u.id} className="flex items-center justify-between p-2 hover:bg-accent cursor-pointer" onClick={() => handleAddMember(u.username)}>
-                    <span className="text-sm">{u.display_name || u.username}</span>
-                    <span className="text-xs text-primary">+ Add</span>
-                  </div>
-                ))}
+                {searchResults.map(u => {
+                  const alreadyMember = members.some(m => m.id === u.id);
+                  return (
+                    <div key={u.id} className="flex items-center justify-between p-2 hover:bg-accent cursor-pointer" onClick={() => !alreadyMember && handleAddMember(u.username)}>
+                      <span className="text-sm">{u.display_name || u.username}</span>
+                      {alreadyMember ? (
+                        <span className="text-xs text-muted-foreground">В группе</span>
+                      ) : (
+                        <span className="text-xs text-primary">+ Add</span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
 
@@ -189,9 +205,15 @@ export const GroupSettingsDialog: React.FC<GroupSettingsProps> = ({ isOpen, onCl
                     <div className="w-6 h-6 rounded-full bg-primary/10 flex items-center justify-center overflow-hidden">
                         {m.avatar_url ? <img src={getServerUrl(m.avatar_url)} className="w-full h-full object-cover" /> : <span className="text-[10px]">{m.username[0].toUpperCase()}</span>}
                     </div>
-                    <span className="text-sm">{m.display_name || m.username} {m.id === user?.id && `(${t('chat.you')})`}</span>
+                    <div className="flex flex-col">
+                      <span className="text-sm font-medium flex items-center gap-1">
+                        {m.display_name || m.username} 
+                        {m.id === user?.id && <span className="text-xs text-muted-foreground font-normal">({t('chat.you')})</span>}
+                        {m.role === 'admin' && <ShieldCheck className="h-3 w-3 text-primary ml-1" title="Admin" />}
+                      </span>
+                    </div>
                   </div>
-                  {m.id !== user?.id && (
+                  {isAdmin && m.id !== user?.id && m.role !== 'admin' && (
                     <Button variant="ghost" size="icon" className="h-6 w-6 text-destructive" onClick={() => handleRemoveMember(m.username)}>
                       <UserMinus className="h-4 w-4" />
                     </Button>

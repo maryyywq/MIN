@@ -111,26 +111,27 @@ const AppContent: React.FC = () => {
         if (c.last_deleted) {
           lastContent = t('chat.deletedMessage');
           isSystem = true;
+        } else if (lastContent.startsWith('[E2E_META:') || lastContent.startsWith('[E2E_FILE:') || lastContent.startsWith('[FILE:')) {
+          lastContent = `📎 ${t('chat.attachment')}`;
         } else if (lastContent) {
           if (c.chat_type === 'group') {
             try {
               const key = await getGroupKey(c.id);
               if (key) lastContent = await decryptGroupMessage(c.id, lastContent);
               else { lastContent = t('chat.encryptedMessage'); isSystem = true; }
-            } catch (e) { lastContent = t('chat.decryptionError'); isSystem = true; }
+            } catch (e) { 
+              lastContent = t('chat.encryptedMessage'); 
+              isSystem = true; 
+            }
           } else {
             if (isMine) {
               const cachedText = localStorage.getItem('plaintext_' + c.last_msg_id);
-              const cachedMeta = localStorage.getItem('meta_' + c.last_msg_id);
-              if (cachedMeta || lastContent.startsWith('[E2E_META:')) {
-                lastContent = '[E2E_FILE:]'; 
-              } else if (cachedText) {
+              if (cachedText) {
                 lastContent = cachedText;
-              } else if (!lastContent.startsWith('[E2E_META:')) {
+              } else {
                 lastContent = t('chat.encryptedMessage'); isSystem = true;
               }
             } else {
-              if (!lastContent.startsWith('[E2E_META:')) {
                 try {
                   const otherKey = await getPublicKeyForUser(c.other_username);
                   // @ts-ignore
@@ -138,13 +139,8 @@ const AppContent: React.FC = () => {
                   if (otherKey) lastContent = e2ee.decryptMessage(lastContent, otherKey);
                   else { lastContent = t('chat.encryptedMessage'); isSystem = true; }
                 } catch (e) { lastContent = t('chat.decryptionError'); isSystem = true; }
-              }
             }
           }
-        }
-
-        if (!isSystem && (lastContent.startsWith('[E2E_META:') || lastContent.startsWith('[E2E_FILE:') || lastContent.startsWith('[FILE:'))) {
-          lastContent = `📎 ${t('chat.attachment')}`;
         }
 
         if (isMine && !c.last_deleted && !isSystem && !lastContent.startsWith('📎')) {
@@ -182,10 +178,24 @@ const AppContent: React.FC = () => {
 
   useEffect(() => {
     const handleEvents = () => send('GET_CHATS');
+    
     on('NEW_CHAT', handleEvents);
     on('GROUP_INVITE', handleEvents);
     on('MESSAGE_UPDATED', handleEvents);
-    return () => { off('NEW_CHAT', handleEvents); off('GROUP_INVITE', handleEvents); off('MESSAGE_UPDATED', handleEvents); };
+    on('GROUP_KEY_UPDATED', handleEvents);
+    on('NEW_MESSAGE', handleEvents);        
+    on('GROUP_NEW_MESSAGE', handleEvents);  
+    on('SENT', handleEvents);               
+    
+    return () => { 
+        off('NEW_CHAT', handleEvents); 
+        off('GROUP_INVITE', handleEvents); 
+        off('MESSAGE_UPDATED', handleEvents); 
+        off('GROUP_KEY_UPDATED', handleEvents); 
+        off('NEW_MESSAGE', handleEvents);
+        off('GROUP_NEW_MESSAGE', handleEvents);
+        off('SENT', handleEvents);
+    };
   }, [on, off, send]);
 
   useEffect(() => {

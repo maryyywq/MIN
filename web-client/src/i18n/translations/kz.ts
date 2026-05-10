@@ -32,8 +32,8 @@ export default {
     currentPassword: "Ағымдағы құпиясөз", newPassword: "Жаңа құпиясөз", confirmPassword: "Жаңа құпиясөзді растаңыз",
     updatePassword: "Құпиясөзді жаңарту", passwordChanged: "Құпиясөз сәтті өзгертілді", passwordError: "Құпиясөзді өзгерту мүмкін болмады",
     clickToChangeAvatar: "Аватарды өзгерту үшін камера белгішесін басыңыз", invalidImageType: "Суретті таңдаңыз",
-    imageTooLarge: "Сурет тым үлкен. Максималды өлшемі 1 МБ", avatarNotImplemented: "Аватарды жүктеу уақытша қолжетімсіз",
+    imageTooLarge: "Сурет тым үлкен. Максималды өлшемі 10 МБ", avatarNotImplemented: "Аватарды жүктеу уақытша қолжетімсіз",
   },
   common: { loading: "Жүктелуде...", cancel: "Бас тарту", saving: "Сақталуда..." },
-  about: { title: "Қосымша туралы", description: "MIN — бұл End-to-End шифрлауы бар жылдам әрі қауіпсіз мессенджер.", developer: "Әзірлеуші: @VictorNagibator", version: "Нұсқа: 1.0.0" }
+  about: { title: "Қосымша туралы", description: "MIN — бұл End-to-End шифрлауы бар жылдам әрі қауіпсіз мессенджер.", developer: "Әзірлеуші: @maryyywq", version: "Нұсқа: 1.0.0" }
 };

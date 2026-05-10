@@ -52,7 +52,6 @@ char* save_avatar_to_file(int id, const char* prefix, const char* base64_data) {
     
     mkdir("uploads", 0777);
     
-    // Skip the data URI scheme prefix (e.g., "data:image/png;base64,") if present
     const char *comma = strchr(base64_data, ',');
     const char *data_start = comma ? comma + 1 : base64_data;
     
@@ -65,14 +64,18 @@ char* save_avatar_to_file(int id, const char* prefix, const char* base64_data) {
     
     base64_decode(data_start, binary_data);
     
+    // Calculates the exact binary size excluding base64 padding characters.
+    size_t actual_len = (len * 3) / 4;
+    if (len > 0 && data_start[len-1] == '=') actual_len--;
+    if (len > 1 && data_start[len-2] == '=') actual_len--;
+    
     FILE *f = fopen(filename, "wb");
     if (!f) { 
         free(binary_data); 
         return NULL; 
     }
     
-    // Calculate the actual binary size from the base64 string length
-    fwrite(binary_data, 1, (len * 3) / 4, f); 
+    fwrite(binary_data, 1, actual_len, f); 
     fclose(f);
     free(binary_data);
     
@@ -81,6 +84,9 @@ char* save_avatar_to_file(int id, const char* prefix, const char* base64_data) {
     return url;
 }
 
+/*
+ * Helper to push an event to a user only if they are currently online.
+ */
 static void notify_user_if_online(int user_id, const char *status, const char *message) {
     struct lws *owsi = get_wsi_by_user_id(user_id);
     if (owsi) {
@@ -94,8 +100,6 @@ static void notify_user_if_online(int user_id, const char *status, const char *m
 /*
  * Notifies all relevant clients that a specific message has been updated.
  * Used when a message is edited, deleted, or receives a new reaction.
- * Queries the database to find the chat type and members, then pushes the event
- * to their active WebSocket connections.
  */
 void broadcast_message_update(PGconn *db, int msg_id, int sender_id) {
     char query[256];
@@ -142,14 +146,13 @@ void broadcast_message_update(PGconn *db, int msg_id, int sender_id) {
 
 /*
  * Low-level transmission function.
- * Handles massive payloads (like E2E files) by properly splitting them into
- * WebSocket Continuation Frames, preventing the "Invalid frame header" crash.
+ * Instead of writing directly to the socket, it safely enqueues the payload
+ * and requests a writable callback from the Libwebsockets event loop.
  */
 static void send_raw(client_state_t *state, const char *data, size_t len) {
     pthread_mutex_lock(&state->write_lock);
 
     if (state->fd != -1) {
-        // Raw TCP handling
         size_t total = 0;
         while (total < len) {
             ssize_t s = send(state->fd, data + total, len - total, 0);
@@ -157,57 +160,26 @@ static void send_raw(client_state_t *state, const char *data, size_t len) {
             total += s;
         }
     } else if (state->wsi) {
-        // Secure WebSocket handling with proper fragmentation
-        size_t chunk_size = 64 * 1024; // 64 KB per frame (Standard safe WebSocket size)
-        unsigned char *buf = malloc(LWS_PRE + chunk_size);
-        
-        if (buf) {
-            size_t sent = 0;
-            bool is_first = true;
-
-            while (sent < len) {
-                size_t to_send = len - sent;
-                if (to_send > chunk_size) {
-                    to_send = chunk_size;
-                }
-
-                memcpy(buf + LWS_PRE, data + sent, to_send);
-
-                // Determine the correct WebSocket flag for this chunk
-                int flags = 0;
+        if ((state->out_tail + 1) % MAX_OUT_QUEUE != state->out_head) {
+            unsigned char *buf = malloc(LWS_PRE + len + 1);
+            if (buf) {
+                memcpy(buf + LWS_PRE, data, len);
+                buf[LWS_PRE + len] = '\0';
                 
-                if (is_first && (sent + to_send >= len)) {
-                    // Single small message fits entirely in one chunk
-                    flags = LWS_WRITE_TEXT;
-                } else if (is_first) {
-                    // First chunk of a large message
-                    flags = LWS_WRITE_TEXT | LWS_WRITE_NO_FIN;
-                    is_first = false;
-                } else if (sent + to_send >= len) {
-                    // Final chunk of a large message
-                    flags = LWS_WRITE_CONTINUATION;
-                } else {
-                    // Middle chunk of a large message
-                    flags = LWS_WRITE_CONTINUATION | LWS_WRITE_NO_FIN;
-                }
-
-                // Write to socket
-                int n = lws_write(state->wsi, buf + LWS_PRE, to_send, flags);
-                if (n < 0) {
-                    logger_write("[ERROR] WebSocket write failed during fragmentation");
-                    break;
-                }
-
-                sent += to_send;
+                state->out_queue[state->out_tail] = (char *)buf;
+                state->out_queue_len[state->out_tail] = len;
+                state->out_tail = (state->out_tail + 1) % MAX_OUT_QUEUE;
+                
+                lws_callback_on_writable(state->wsi);
             }
-            free(buf);
         } else {
-            logger_write("[ERROR] Failed to allocate memory for WebSocket transmission");
+            logger_write("[ERROR] Output queue is full for user %d", state->user_id);
         }
     }
     
     pthread_mutex_unlock(&state->write_lock);
 }
+
 /*
  * High-level response sender.
  * Concatenates the status code and message payload, appending a newline,
@@ -225,11 +197,10 @@ void send_response(client_state_t *state, const char *status, const char *messag
 
 /*
  * The Core Command Processor.
- * Takes incoming strings, tokenizes them using spaces/tabs, extracts arguments,
+ * Takes incoming strings, tokenizes them, extracts arguments,
  * performs database operations, and triggers real-time network events.
  */
 void process_command(client_state_t *state, char *cmd) {
-    // Strip trailing whitespace and newlines
     char *end = cmd + strlen(cmd) - 1;
     while (end >= cmd && isspace(*end)) *end-- = '\0';
     
@@ -237,10 +208,8 @@ void process_command(client_state_t *state, char *cmd) {
     char *token = strtok_r(cmd, " \t", &saveptr);
     if (!token) return;
     
-    // Normalize command token to uppercase for case-insensitive matching
     for (char *p = token; *p; p++) *p = toupper(*p);
 
-    // Authentication Commands
     if (strcmp(token, "REGISTER") == 0) {
         char *login = strtok_r(NULL, " \t", &saveptr);
         char *pass = strtok_r(NULL, " \t", &saveptr);
@@ -250,7 +219,6 @@ void process_command(client_state_t *state, char *cmd) {
             logger_write("[AUTH] New user registered successfully: '%s'", login);
             send_response(state, "OK", "Registration successful");
         } else {
-            logger_write("[AUTH] Registration failed for username: '%s'", login ? login : "UNKNOWN");
             send_response(state, "ERROR", "Registration failed");
         }
     }
@@ -271,12 +239,9 @@ void process_command(client_state_t *state, char *cmd) {
             char q[128]; snprintf(q, 128, "UPDATE users SET status = 'online' WHERE id = %d", uid);
             PQexec(state->db_conn, q);
         } else {
-            logger_write("[AUTH] Failed login attempt for user: '%s'", login ? login : "UNKNOWN");
             send_response(state, "ERROR", "Invalid credentials");
         }
     }
-    
-    // Profile Management
     else if (strcmp(token, "UPDATE_PROFILE") == 0) {
         if (state->user_id == 0) return;
         char *display_name = NULL, *avatar_b64 = NULL, *part;
@@ -294,8 +259,6 @@ void process_command(client_state_t *state, char *cmd) {
         }
         if (avatar_path) free(avatar_path);
     }
-    
-    // Direct Messaging
     else if (strcmp(token, "SEND") == 0) {
         if (state->user_id == 0) return;
         char *recipient = strtok_r(NULL, " \t", &saveptr);
@@ -305,7 +268,6 @@ void process_command(client_state_t *state, char *cmd) {
         int reply_id = 0;
         char *content = rest;
         
-        // Parse the optional REPLY_TO prefix
         if (strncmp(rest, "REPLY_TO ", 9) == 0) {
             rest += 9; 
             reply_id = atoi(rest);
@@ -318,16 +280,12 @@ void process_command(client_state_t *state, char *cmd) {
         int mid = db_save_private_message(state->db_conn, state->user_id, rid, content, reply_id);
         
         if (mid > 0) {
-            logger_write("[CHAT] User %d ('%s') sent private msg ID %d to User %d ('%s')", state->user_id, state->login, mid, rid, recipient);
+            logger_write("[CHAT] User %d ('%s') sent msg ID %d to User %d", state->user_id, state->login, mid, rid);
             char r[16]; snprintf(r, 16, "%d", mid); 
             send_response(state, "SENT", r);
-            
-            // Push notification to the recipient if they are online
             notify_user_if_online(rid, "NEW_MESSAGE", state->login);
         }
     }
-    
-    // Message Moderation
     else if (strcmp(token, "DELETE_MESSAGE") == 0) {
         if (state->user_id == 0) return;
         char *msg_id_s = strtok_r(NULL, " ", &saveptr);
@@ -343,7 +301,7 @@ void process_command(client_state_t *state, char *cmd) {
             if (is_del) { send_response(state, "ERROR", "Already deleted"); return; }
             
             if (db_delete_message_any(state->db_conn, msg_id)) {
-                logger_write("[MSG_EDIT] User %d ('%s') deleted message ID %d", state->user_id, state->login, msg_id);
+                logger_write("[MSG_EDIT] User %d deleted message %d", state->user_id, msg_id);
                 send_response(state, "OK", "Deleted");
                 broadcast_message_update(state->db_conn, msg_id, state->user_id);
             } else {
@@ -361,15 +319,12 @@ void process_command(client_state_t *state, char *cmd) {
         if (!new_content) new_content = "";
 
         if (db_edit_message(state->db_conn, msg_id, state->user_id, new_content)) {
-            logger_write("[MSG_EDIT] User %d ('%s') edited message ID %d", state->user_id, state->login, msg_id);
             send_response(state, "OK", "Edited");
             broadcast_message_update(state->db_conn, msg_id, state->user_id);
         } else {
             send_response(state, "ERROR", "Failed");
         }
     }
-    
-    // Group Management
     else if (strcmp(token, "CREATE_GROUP") == 0) {
         if (state->user_id == 0) return;
         char *name = strtok_r(NULL, "", &saveptr);
@@ -425,7 +380,6 @@ void process_command(client_state_t *state, char *cmd) {
             logger_write("[CHAT] User %d ('%s') sent group msg ID %d to Group %d", state->user_id, state->login, mid, gid);
             char r[16]; snprintf(r, 16, "%d", mid); send_response(state, "GROUP_MESSAGE_SENT", r);
             
-            // Broadcast group message to all online members
             char *m_json = db_get_group_members(state->db_conn, gid);
             if (m_json) {
                 char *p = m_json;
@@ -443,8 +397,6 @@ void process_command(client_state_t *state, char *cmd) {
             }
         }
     }
-    
-    // Interactive Features
     else if (strcmp(token, "REACT") == 0) {
         if (state->user_id == 0) return;
         int msg_id = atoi(strtok_r(NULL, " ", &saveptr));
@@ -475,12 +427,24 @@ void process_command(client_state_t *state, char *cmd) {
         int gid = atoi(strtok_r(NULL, " ", &saveptr));
         char *username = strtok_r(NULL, " ", &saveptr);
         char *enc_key = strtok_r(NULL, "", &saveptr);
+
+        char *role = db_get_user_role_in_group(state->db_conn, gid, state->user_id);
+        if (!role || strcmp(role, "admin") != 0) {
+            send_response(state, "ERROR", "Only admins can add members");
+            if (role) free(role);
+            return;
+        }
+        free(role);
         
         int uid = db_get_user_id(state->db_conn, username);
         if (uid > 0 && enc_key) {
             if (db_add_group_member_with_key(state->db_conn, gid, uid, enc_key)) {
-                logger_write("[GROUP] User %d ('%s') added User %d ('%s') to Group %d", state->user_id, state->login, uid, username, gid);
+                logger_write("[GROUP] Admin %d ('%s') added/updated User %d ('%s') in Group %d", state->user_id, state->login, uid, username, gid);
                 send_response(state, "OK", "Member added");
+                
+                char notif[64];
+                snprintf(notif, sizeof(notif), "%d", gid);
+                notify_user_if_online(uid, "GROUP_KEY_UPDATED", notif);
                 notify_user_if_online(uid, "NEW_CHAT", "");
             } else {
                 send_response(state, "ERROR", "Failed to add member");
@@ -497,13 +461,23 @@ void process_command(client_state_t *state, char *cmd) {
         if (strcmp(token, "REMOVE_GROUP_MEMBER") == 0) {
             char *username = strtok_r(NULL, " ", &saveptr);
             target_uid = db_get_user_id(state->db_conn, username);
+
+            if (target_uid != state->user_id) {
+                char *role = db_get_user_role_in_group(state->db_conn, gid, state->user_id);
+                if (!role || strcmp(role, "admin") != 0) {
+                    send_response(state, "ERROR", "Only admins can remove members");
+                    if (role) free(role);
+                    return;
+                }
+                free(role);
+            }
         }
 
         if (target_uid > 0 && db_remove_group_member(state->db_conn, gid, target_uid)) {
             if (target_uid == state->user_id) {
                 logger_write("[GROUP] User %d ('%s') LEFT Group %d", state->user_id, state->login, gid);
             } else {
-                logger_write("[GROUP] User %d ('%s') REMOVED User %d from Group %d", state->user_id, state->login, target_uid, gid);
+                logger_write("[GROUP] Admin %d ('%s') REMOVED User %d from Group %d", state->user_id, state->login, target_uid, gid);
             }
             send_response(state, "OK", "Member removed");
             notify_user_if_online(target_uid, "NEW_CHAT", "");
@@ -511,8 +485,6 @@ void process_command(client_state_t *state, char *cmd) {
             send_response(state, "ERROR", "Failed to remove member");
         }
     }
-    
-    // Data Retrieval
     else if (strcmp(token, "GET_CHATS") == 0) {
         char *json = db_get_chats(state->db_conn, state->user_id);
         send_response(state, "CHATS", json);
@@ -528,7 +500,6 @@ void process_command(client_state_t *state, char *cmd) {
         char *other = strtok_r(NULL, " \t", &saveptr);
         int other_id = db_get_user_id(state->db_conn, other);
         
-        // Push event so the peer's chat list updates to reflect the new chat
         if (other_id > 0 && other_id != state->user_id) {
             notify_user_if_online(other_id, "NEW_CHAT", "");
         }
@@ -549,8 +520,6 @@ void process_command(client_state_t *state, char *cmd) {
         send_response(state, "PROFILE", json);
         if (json) free(json);
     }
-    
-    // System and Keys
     else if (strcmp(token, "EXIT") == 0) {
         send_response(state, "BYE", "Goodbye");
     }
@@ -595,8 +564,8 @@ void process_command(client_state_t *state, char *cmd) {
 }
 
 /*
- * Handler for direct TCP socket connections.
- * Operates in a blocking loop until the client disconnects or an error occurs.
+ * Handler for legacy direct TCP socket connections.
+ * Runs a blocking loop to continuously receive data chunks until the connection breaks.
  */
 void* handle_client(void *arg) {
     int client_fd = (int)(intptr_t)arg;
@@ -604,8 +573,9 @@ void* handle_client(void *arg) {
     
     memset(&state, 0, sizeof(state));
     state.fd = client_fd;
-    state.db_conn = db_connect(config.db_conninfo);
+    pthread_mutex_init(&state.write_lock, NULL);
     
+    state.db_conn = db_connect(config.db_conninfo);
     if (!state.db_conn) { 
         close(client_fd); 
         return NULL; 
@@ -634,5 +604,6 @@ void* handle_client(void *arg) {
     
     db_disconnect(state.db_conn); 
     close(client_fd); 
+    pthread_mutex_destroy(&state.write_lock);
     return NULL;
 }

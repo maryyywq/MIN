@@ -424,8 +424,13 @@ int db_create_group(PGconn *conn, const char *group_name, int owner_id) {
 }
 
 bool db_add_group_member(PGconn *conn, int group_id, int user_id) {
-    char q[128]; 
-    snprintf(q, 128, "INSERT INTO group_members (group_id, user_id) VALUES (%d, %d) ON CONFLICT DO NOTHING", group_id, user_id);
+    char q[256]; 
+    snprintf(q, 256, 
+        "INSERT INTO group_members (group_id, user_id, role) "
+        "SELECT %d, %d, CASE WHEN owner_id = %d THEN 'admin' ELSE 'member' END "
+        "FROM group_chats WHERE id = %d "
+        "ON CONFLICT DO NOTHING", 
+        group_id, user_id, user_id, group_id);
     
     PGresult *res = PQexec(conn, q);
     bool ok = (PQresultStatus(res) == PGRES_COMMAND_OK);
@@ -584,4 +589,25 @@ bool db_toggle_reaction(PGconn *conn, int message_id, int user_id, const char *e
     if (!ok) log_db_error(conn, "db_toggle_reaction");
     PQclear(res);
     return ok;
+}
+
+/* Retrieves the role ('admin' or 'member') of a specific user in a group */
+char* db_get_user_role_in_group(PGconn *conn, int group_id, int user_id) {
+    const char *params[2];
+    char gid_s[12], uid_s[12];
+    sprintf(gid_s, "%d", group_id);
+    sprintf(uid_s, "%d", user_id);
+    params[0] = gid_s;
+    params[1] = uid_s;
+
+    PGresult *res = PQexecParams(conn, 
+        "SELECT role FROM group_members WHERE group_id = $1 AND user_id = $2", 
+        2, NULL, params, NULL, NULL, 0);
+
+    char *role = NULL;
+    if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0) {
+        role = strdup(PQgetvalue(res, 0, 0));
+    }
+    PQclear(res);
+    return role;
 }

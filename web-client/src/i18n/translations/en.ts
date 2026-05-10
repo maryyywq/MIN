@@ -32,13 +32,13 @@ export default {
     currentPassword: "Current Password", newPassword: "New Password", confirmPassword: "Confirm New Password",
     updatePassword: "Update Password", passwordChanged: "Password changed successfully", passwordError: "Failed to change password",
     clickToChangeAvatar: "Click the camera icon to change avatar", invalidImageType: "Please select an image file",
-    imageTooLarge: "Image is too large. Maximum size is 1 MB", avatarNotImplemented: "Avatar upload is not yet implemented",
+    imageTooLarge: "Image is too large. Maximum size is 10 MB", avatarNotImplemented: "Avatar upload is not yet implemented",
   },
   common: { loading: "Loading...", cancel: "Cancel", saving: "Saving..." },
   about: {
     title: "About",
     description: "MIN is a fast and secure messenger with End-to-End encryption.",
-    developer: "Developer: @VictorNagibator",
+    developer: "Developer: @maryyywq",
     version: "Version: 1.0.0"
   }
 };

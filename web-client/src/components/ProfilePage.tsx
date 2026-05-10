@@ -72,7 +72,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onBack }) => {
         setIsUploading(false);
         profileForm.reset({}, { keepValues: true }); 
         
-        send('GET_PROFILE'); 
+        setTimeout(() => {
+          send('GET_CHATS');
+          send('GET_PROFILE'); 
+        }, 300);
       }
     };
 
