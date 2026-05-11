@@ -70,7 +70,7 @@ int main(int argc, char *argv[]) {
     logger_write("  Max clients backlog: %d", config.max_clients);
     logger_write("  Log file: %s", config.log_file);
 
-    // Создаём и инициализируем основной TCP-серверный сокет
+    // Создаём и инициализируем основной TCP-серверный сокет 
     int server_fd = server_init(config.port, config.max_clients);
     if (server_fd < 0) {
         logger_write("Failed to initialize TCP server socket");
