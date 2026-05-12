@@ -84,14 +84,14 @@ int main(int argc, char *argv[]) {
 
     // Запускаем отдельный поток для работы Secure WebSocket (WSS) сервера
     pthread_t ws_thread;
-    if (pthread_create(&ws_thread, NULL, ws_server_thread, NULL) != 0) {
+    if (pthread_create(&ws_thread, NULL, ws_server_thread, NULL) != 0) { 
         logger_write("Failed to create WebSocket thread: %s", strerror(errno));
         // поток не создан, но сервер продолжит работу без WebSocket
     } else {
         logger_write("WebSocket thread started successfully");
     }
 
-    // Запускаем основной цикл приёма TCP-подключений (блокирующий)
+    // Запускаем основной цикл приёма TCP-подключений 
     server_run(server_fd);
 
     /* 
@@ -106,7 +106,7 @@ int main(int argc, char *argv[]) {
 
     // Дожидаемся завершения потока WebSocket (если он был создан)
     if (ws_thread) {
-        pthread_join(ws_thread, NULL);
+        pthread_join(ws_thread, NULL); // Блокируем текущий поток до тех пор, пока поток ws_thread не завершится, NULL - сохраняемое значение потока
         logger_write("WebSocket thread stopped");
     }
 

@@ -27,29 +27,29 @@ int server_init(int port, int backlog) {
 
     // Разрешаем немедленное повторное использование порта после перезапуска сервера.
     // Без этой опции при повторном запуске может возникать ошибка "Address already in use".
-    int opt = 1;
-    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
+    int opt = 1; // Значение опции: 1 = включить
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) { // Устанавливаем опцию REUSEADDR
         logger_write("setsockopt() failed: %s", strerror(errno));
         close(fd);
         return -1;
     }
 
     // Настраиваем структуру адреса сервера
-    struct sockaddr_in addr;
+    struct sockaddr_in addr; // Структура для хранения IPv4-адреса и порта
     memset(&addr, 0, sizeof(addr));       // обнуляем структуру
     addr.sin_family = AF_INET;            // семейство IPv4
     addr.sin_addr.s_addr = INADDR_ANY;    // слушаем на всех доступных сетевых интерфейсах
-    addr.sin_port = htons(port);          // порт в сетевом порядке байт
+    addr.sin_port = htons(port);          // Преобразуем порт хоста в сетевой порядок байт
 
     // Привязываем сокет к указанному адресу и порту
-    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) { // bind() связывает сокет с адресом
         logger_write("bind() failed: %s", strerror(errno));
         close(fd);
         return -1;
     }
 
     // Переводим сокет в режим пассивного ожидания (прослушивания)
-    if (listen(fd, backlog) < 0) {
+    if (listen(fd, backlog) < 0) { // backlog – размер очереди ожидающих соединений
         logger_write("listen() failed: %s", strerror(errno));
         close(fd);
         return -1;
@@ -65,8 +65,8 @@ int server_init(int port, int backlog) {
  * server_fd — серверный сокет, созданный server_init().
  */
 void server_run(int server_fd) {
-    struct sockaddr_in client_addr;
-    socklen_t addr_len = sizeof(client_addr);
+    struct sockaddr_in client_addr; // Структура для хранения адреса клиента
+    socklen_t addr_len = sizeof(client_addr); // Длина структуры адреса (размер в байтах)
 
     // Принимаем соединения, пока сервер работает
     while (server_running) {
@@ -75,14 +75,14 @@ void server_run(int server_fd) {
         
         if (client_fd < 0) {
             // Если accept был прерван системным сигналом (EINTR), продолжаем цикл
-            if (errno == EINTR) continue;
+            if (errno == EINTR) continue; 
             // Иная ошибка — логируем и продолжаем (сервер не падает)
             logger_write("accept() failed: %s", strerror(errno));
             continue;
         }
 
         // Преобразуем IP-адрес клиента из бинарного формата в читаемую строку
-        char client_ip[INET_ADDRSTRLEN];
+        char client_ip[INET_ADDRSTRLEN]; // Буфер для строкового IP (максимум 16 байт для IPv4)
         inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
         logger_write("New TCP connection from %s:%d", client_ip, ntohs(client_addr.sin_port));
 

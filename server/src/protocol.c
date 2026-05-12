@@ -24,31 +24,56 @@ static const char base64_table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqr
 
 /*
  * Декодирует строку Base64 в бинарные данные.
- * src - входная строка в кодировке Base64.
- * target - буфер для вывода (должен быть достаточно большим).
+ * src    - входная строка в кодировке Base64.
+ * target - буфер, куда будут записаны исходные байты.
+ *
+ * Base64 работает блоками по 4 символа.
+ * 4 символа Base64 = 4 * 6 бит = 24 бита = 3 байта.
  */
 void base64_decode(const char *src, unsigned char *target) {
     int i, j = 0;
-    int d[4];   // четыре 6-битных значения из входных символов
-    
-    // Обрабатываем группы по 4 символа, пока не встретим '=' или конец строки
+
+    // d[0..3] — это 4 значения по 6 бит,
+    // которые получаются из 4 символов Base64.
+    int d[4];
+
+    // Идём по строке блоками по 4 символа.
+    // Условие src[i] != '=' защищает от padding-символов.
     for (i = 0; src[i] && src[i] != '='; i += 4) {
-        // Преобразуем каждый символ в 6-битное число (индекс в таблице base64_table)
+
+        // Берём 4 символа Base64 и превращаем каждый в число 0..63.
         for (int k = 0; k < 4; k++) {
-            if (src[i+k] == '\0' || src[i+k] == '=') {
-                d[k] = 0;        // Если достигли конца или padding, зануляем
+
+            // Если строка закончилась или встретился padding '=',
+            // считаем значение нулём.
+            if (src[i + k] == '\0' || src[i + k] == '=') {
+                d[k] = 0;
             } else {
-                const char *p = strchr(base64_table, src[i+k]); // поиск символа в таблице
-                d[k] = p ? (int)(p - base64_table) : 0;        // индекс = значение (0-63)
+                // Ищем символ в таблице Base64.
+                // base64_table — это строка вида:
+                // "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+                const char *p = strchr(base64_table, src[i + k]);
+
+                // Если символ найден, p - base64_table даст его индекс (0..63).
+                // Если не найден, подставляем 0.
+                d[k] = p ? (int)(p - base64_table) : 0;
             }
         }
-        // Собираем 3 байта из четырёх 6-битных полей
+
+        // Теперь из 4 значений по 6 бит собираем 3 байта по 8 бит.
+
+        // Первый байт:
+        // берём 6 старших бит из d[0] и 2 старших бита из d[1]
         target[j++] = (d[0] << 2) | (d[1] >> 4);
+
+        // Второй байт:
+        // берём 4 младших бита из d[1] и 4 старших бита из d[2]
         target[j++] = (d[1] << 4) | (d[2] >> 2);
+
+        // Третий байт:
+        // берём 2 младших бита из d[2] и все 6 бит из d[3]
         target[j++] = (d[2] << 6) | d[3];
     }
-    // Примечание: фактическое количество записанных байтов может быть меньше j,
-    // вызывающий код должен знать, сколько реально байт (исходя из длины строки и padding).
 }
 
 /*
@@ -61,12 +86,12 @@ char* save_avatar_to_file(int id, const char* prefix, const char* base64_data) {
     // Проверяем, что данные не NULL и достаточно длинные
     if (!base64_data || strlen(base64_data) < 10) return NULL;
     
-    // Создаём директорию uploads (с правами 0777) — если уже существует, ничего не делает
+    // Создаём директорию uploads (с правами 0777 - чтение, запись для всех) — если уже существует, ничего не делает
     mkdir("uploads", 0777);
     
     // Пропускаем опциональный заголовок data:image/png;base64, (ищем запятую)
     const char *comma = strchr(base64_data, ',');
-    const char *data_start = comma ? comma + 1 : base64_data;
+    const char *data_start = comma ? comma + 1 : base64_data; // Если заголовка нет — используем всю строку.
     
     // Формируем имя файла: uploads/user_<id>.png или uploads/group_<id>.png
     char filename[256]; 
@@ -81,7 +106,7 @@ char* save_avatar_to_file(int id, const char* prefix, const char* base64_data) {
     base64_decode(data_start, binary_data);
     
     // Вычисляем реальное количество байт после Base64 с учётом padding '='
-    size_t actual_len = (len * 3) / 4;
+    size_t actual_len = (len * 3) / 4; // 4 символа -> 3 байта
     if (len > 0 && data_start[len-1] == '=') actual_len--;
     if (len > 1 && data_start[len-2] == '=') actual_len--;
     
@@ -108,11 +133,14 @@ char* save_avatar_to_file(int id, const char* prefix, const char* base64_data) {
  * user_id - кому отправить, status - команда (например, "NEW_MESSAGE"), message - данные.
  */
 static void notify_user_if_online(int user_id, const char *status, const char *message) {
+    // Ищем WebSocket-соединение пользователя по user_id.
+    // struct lws* -> объект соединения libwebsockets.
     struct lws *owsi = get_wsi_by_user_id(user_id);
-    if (owsi) {
-        client_state_t *target_state = (client_state_t *)lws_wsi_user(owsi);
-        if (target_state) {
-            send_response(target_state, status, message);
+    if (owsi) { // Если пользователь онлайн и соединение найдено
+        client_state_t *target_state = (client_state_t *)lws_wsi_user(owsi); // Получаем состояние клиента, привязанное к WebSocket
+        // lws_wsi_user возвращает user-data, которую мы раньше прикрепили к соединению (дескриптор, структура сокета, его айди, логин, буфер, мьютекс и т.д.)
+        if (target_state) { // Если состояние существует
+            send_response(target_state, status, message);  // Отправляем событие клиенту
         }
     }
 }
@@ -152,11 +180,15 @@ void broadcast_message_update(PGconn *db, int msg_id, int sender_id) {
         // Групповой чат: получаем список всех участников (массив JSON)
         char *m_json = db_get_group_members(db, cid);
         if (m_json) {
+            // Указатель для прохода по строке
             char *p = m_json;
             // Примитивный парсинг JSON-массива чисел: ищем цифры
             while (*p) {
                 if (isdigit(*p)) {
+                    // atoi читает число начиная с p.
                     int uid = atoi(p);
+                    // Не отправляем уведомление
+                    // тому, кто сам сделал действие.
                     if (uid != sender_id) {
                         notify_user_if_online(uid, "MESSAGE_UPDATED", notif);
                     }
@@ -178,26 +210,48 @@ void broadcast_message_update(PGconn *db, int msg_id, int sender_id) {
 static void send_raw(client_state_t *state, const char *data, size_t len) {
     pthread_mutex_lock(&state->write_lock);
 
+    // Проверяем:
+    // используется обычный TCP?
+    // fd != -1 означает,
+    // что сокет существует.
+
     if (state->fd != -1) {
         // Обычный TCP: просто send (с циклом для полной отправки)
         size_t total = 0;
+        // send может отправить не все данные сразу,
+        // поэтому используем цикл.
         while (total < len) {
             ssize_t s = send(state->fd, data + total, len - total, 0);
+
+            // state->fd      -> сокет
+            // data + total   -> откуда отправлять
+            // len - total    -> сколько осталось
+            // 0              -> флаги
+
+            // Если ошибка или соединение закрыто —
+            // прекращаем отправку.
             if (s <= 0) break;
-            total += s;
+            total += s; // Увеличиваем количество отправленных байт.
         }
     } else if (state->wsi) {
         // WebSocket: добавляем сообщение в кольцевую очередь и просим libwebsockets вызвать callback при готовности
         // Проверяем, есть ли свободное место в очереди
-        if ((state->out_tail + 1) % MAX_OUT_QUEUE != state->out_head) {
-            unsigned char *buf = malloc(LWS_PRE + len + 1); // +1 для безопасности
+        if ((state->out_tail + 1) % MAX_OUT_QUEUE != state->out_head) {  // MAX_OUT_QUEUE -> размер очереди.
+        // out_head -> начало очереди
+        // out_tail -> конец очереди
+            unsigned char *buf = malloc(LWS_PRE + len + 1); // // LWS_PRE — специальный запас памяти,
+            // который требует libwebsockets, + 1 для \0
             if (buf) {
-                memcpy(buf + LWS_PRE, data, len);
+                memcpy(buf + LWS_PRE, data, len);   // Копируем данные
+                // после области LWS_PRE.
                 buf[LWS_PRE + len] = '\0';
                 
-                // Сохраняем указатель на буфер и его длину
+            // Сохраняем указатель на сообщение в очередь отправки.
                 state->out_queue[state->out_tail] = (char *)buf;
+                // Сохраняем длину сообщения.
                 state->out_queue_len[state->out_tail] = len;
+                // Сдвигаем конец очереди.
+                // % MAX_OUT_QUEUE делает очередь кольцевой.
                 state->out_tail = (state->out_tail + 1) % MAX_OUT_QUEUE;
                 
                 // Запрашиваем у libwebsockets уведомление о возможности записи
@@ -232,8 +286,8 @@ void send_response(client_state_t *state, const char *status, const char *messag
  */
 void process_command(client_state_t *state, char *cmd) {
     // Удаляем пробельные символы в конце строки
-    char *end = cmd + strlen(cmd) - 1;
-    while (end >= cmd && isspace(*end)) *end-- = '\0';
+    char *end = cmd + strlen(cmd) - 1; // end указывает на последний символ строки (не считая '\0')
+    while (end >= cmd && isspace(*end)) *end-- = '\0'; // Пока не дошли до начала cmd и текущий символ - пробельный, заменяем пробел на '\0' и сдвигаем указатель влево
     
     char *saveptr;
     char *token = strtok_r(cmd, " \t", &saveptr); // первый токен – команда
@@ -314,8 +368,8 @@ void process_command(client_state_t *state, char *cmd) {
         if (strncmp(rest, "REPLY_TO ", 9) == 0) {
             rest += 9; 
             reply_id = atoi(rest);
-            while (*rest && *rest != ' ') rest++;
-            if (*rest == ' ') rest++;
+            while (*rest && *rest != ' ') rest++; //пропскуем id
+            if (*rest == ' ') rest++; //пропускаем пробел
             content = rest;
         }
         
@@ -325,7 +379,7 @@ void process_command(client_state_t *state, char *cmd) {
         if (mid > 0) {
             logger_write("[CHAT] User %d ('%s') sent msg ID %d to User %d", state->user_id, state->login, mid, rid);
             char r[16]; snprintf(r, 16, "%d", mid); 
-            send_response(state, "SENT", r);
+            send_response(state, "SENT", r); //успешно отправлено
             // Уведомить получателя, если онлайн
             notify_user_if_online(rid, "NEW_MESSAGE", state->login);
         }
@@ -343,7 +397,7 @@ void process_command(client_state_t *state, char *cmd) {
         PGresult *cr = PQexec(state->db_conn, cq);
         
         if (PQresultStatus(cr) == PGRES_TUPLES_OK && PQntuples(cr) > 0) {
-            int is_del = strcmp(PQgetvalue(cr, 0, 1), "t") == 0;
+            int is_del = strcmp(PQgetvalue(cr, 0, 1), "t") == 0; // Сравниваем значение поля deleted (столбец 1) со строкой "t" (true)
             PQclear(cr);
             if (is_del) { send_response(state, "ERROR", "Already deleted"); return; }
             
@@ -442,12 +496,12 @@ void process_command(client_state_t *state, char *cmd) {
                 while (*p) {
                     if (isdigit(*p)) {
                         int uid = atoi(p);
-                        if (uid != state->user_id) {
+                        if (uid != state->user_id) { // Если это ID не текущего пользователя (отправителя)
                             char n[128]; snprintf(n, sizeof(n), "%d %s", gid, state->login);
-                            notify_user_if_online(uid, "GROUP_NEW_MESSAGE", n);
+                            notify_user_if_online(uid, "GROUP_NEW_MESSAGE", n); // Отправляем онлайн-пользователю уведомление о новом сообщении в группе
                         }
                         while (isdigit(*p)) p++;
-                    } else p++;
+                    } else p++; // Если символ не цифра (например, запятая, пробел, скобка), просто переходим к следующему символу
                 }
                 free(m_json);
             }
@@ -571,11 +625,11 @@ void process_command(client_state_t *state, char *cmd) {
         char *other = strtok_r(NULL, " \t", &saveptr);
         int other_id = db_get_user_id(state->db_conn, other);
         
-        if (other_id > 0 && other_id != state->user_id) {
-            notify_user_if_online(other_id, "NEW_CHAT", "");
+        if (other_id > 0 && other_id != state->user_id) { // Если собеседник существует и это не сам пользователь
+            notify_user_if_online(other_id, "NEW_CHAT", ""); // Отправляем собеседнику уведомление "NEW_CHAT" (пустое), чтобы его клиент обновил список диалогов 
         }
 
-        char *json = db_get_private_history(state->db_conn, state->user_id, other_id, 50);
+        char *json = db_get_private_history(state->db_conn, state->user_id, other_id, 50); // Запрашиваем из БД историю личного чата (последние 50 сообщений) в формате JSON
         send_response(state, "HISTORY", json);
         if (json) free(json);
     }
@@ -625,13 +679,13 @@ void process_command(client_state_t *state, char *cmd) {
             if (uid > 0) {
                 char *pubkey = db_get_public_key(state->db_conn, uid);
                 if (pubkey && strlen(pubkey) > 0) {
-                    size_t len = strlen(target_user) + strlen(pubkey) + 32;
+                    size_t len = strlen(target_user) + strlen(pubkey) + 32; // Вычисляем длину для ответа: логин + пробел + ключ + запас
                     char *resp = malloc(len);
                     snprintf(resp, len, "%s %s", target_user, pubkey);
                     send_response(state, "PUBLIC_KEY", resp);
                     free(resp);
                     free(pubkey);
-                } else {
+                } else { // Если ключ отсутствует или пустой
                     char resp[128]; 
                     snprintf(resp, sizeof(resp), "%s NONE", target_user);
                     send_response(state, "PUBLIC_KEY", resp);
@@ -651,11 +705,11 @@ void process_command(client_state_t *state, char *cmd) {
  * Вызывается из пула потоков, работает синхронно с блокирующим чтением.
  */
 void* handle_client(void *arg) {
-    int client_fd = (int)(intptr_t)arg;
+    int client_fd = (int)(intptr_t)arg; // Извлекаем дескриптор клиентского сокета из аргумента потока
     client_state_t state; 
     
-    memset(&state, 0, sizeof(state));
-    state.fd = client_fd;
+    memset(&state, 0, sizeof(state)); // Обнуляем всю структуру state (инициализация нулями)
+    state.fd = client_fd; // Сохраняем дескриптор сокета в структуру клиента
     pthread_mutex_init(&state.write_lock, NULL);
     
     // Создаём отдельное подключение к БД для этого клиента
@@ -665,23 +719,23 @@ void* handle_client(void *arg) {
         return NULL; 
     }
     
-    send_response(&state, "WELCOME", "Messenger Server v1.0");
-    char buffer[4096]; 
-    ssize_t n;
+    send_response(&state, "WELCOME", "Messenger Server v1.0"); //Отправляем клиенту приветственное сообщение
+    char buffer[4096];  // Буфер для приёма данных от клиента (максимум 4095 байт + '\0')
+    ssize_t n;  // Количество реально принятых байт
     
     // Основной цикл: читаем строки из сокета
-    while ((n = recv(client_fd, buffer, sizeof(buffer)-1, 0)) > 0) {
-        buffer[n] = '\0';
+    while ((n = recv(client_fd, buffer, sizeof(buffer)-1, 0)) > 0) { // Читаем данные из сокета до 4095 байт
+        buffer[n] = '\0'; // Добавляем терминальный ноль в конец принятых данных
         // В протоколе команды заканчиваются \r\n, обрезаем
-        char *nl = strpbrk(buffer, "\r\n"); 
-        if (nl) *nl = '\0';
-        process_command(&state, buffer);
+        char *nl = strpbrk(buffer, "\r\n");  // Ищем первый символ перевода строки (\r или \n)
+        if (nl) *nl = '\0'; // Если нашли, заменяем его на '\0' (обрезаем строку)
+        process_command(&state, buffer); // Передаём команду (без \r\n) в основной обработчик команд
     }
     
     // Клиент отключился: очистка
     if (state.user_id != 0) {
-        remove_active_user(state.user_id);
-        char q[128]; 
+        remove_active_user(state.user_id); // Удаляем его из глобального списка активных пользователей (для уведомлений)
+        char q[128]; // Буфер для SQL-запроса
         snprintf(q, 128, "UPDATE users SET status = 'offline' WHERE id = %d", state.user_id);
         PQexec(state.db_conn, q);
     }

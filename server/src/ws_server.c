@@ -138,13 +138,14 @@ static void ensure_buffer_capacity(client_state_t *state, size_t required) {
         new_cap += (1 * 1024 * 1024);    // увеличиваем порциями по 1 МБ
     }
     
-    char *new_buf = realloc(state->ws_buffer, new_cap);
+    char *new_buf = realloc(state->ws_buffer, new_cap); // Пытаемся перевыделить память под буфер
     if (!new_buf) {
         logger_write("[ERROR] Out of memory allocating %zu bytes for ws_buffer", new_cap);
         return;
     }
-    
+    // Сохраняем новый указатель на выделенный буфер в структуре состояния клиента
     state->ws_buffer = new_buf;
+     // Запоминаем новую ёмкость буфера
     state->ws_buffer_capacity = new_cap;
 }
 
@@ -153,10 +154,17 @@ static void ensure_buffer_capacity(client_state_t *state, size_t required) {
  * Данные могут поступать фрагментами, поэтому мы накапливаем их до символа '\n'.
  */
 static void append_to_buffer(client_state_t *state, const void *data, size_t len) {
+    // Гарантируем, что в буфере хватит места для текущих данных + новый кусок + 1 байт для '\0'
     ensure_buffer_capacity(state, state->ws_buffer_len + len + 1);
+    // Если буфер успешно выделен или перевыделен (проверка на NULL)
     if (state->ws_buffer) {
+        // Копируем новый фрагмент данных (data) в конец существующего буфера
+        // state->ws_buffer + state->ws_buffer_len — указатель на первый свободный байт после уже накопленных данных
         memcpy(state->ws_buffer + state->ws_buffer_len, data, len);
+        // Увеличиваем счётчик реально используемой длины буфера на размер добавленного фрагмента
         state->ws_buffer_len += len;
+        // Устанавливаем завершающий нулевой байт сразу после скопированных данных
+        // Это позволяет безопасно использовать буфер как C-строку (например, в strstr, strpbrk)
         state->ws_buffer[state->ws_buffer_len] = '\0';   // завершающий ноль для удобства
     }
 }
@@ -169,13 +177,13 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
                        void *user, void *in, size_t len) {
     
     client_state_t *state = (client_state_t *)user;   // указатель на пользовательские данные (struct client_state)
-
+// Обрабатываем событие в зависимости от причины вызова
     switch (reason) {
         // ===== СОБЫТИЕ: соединение установлено =====
         case LWS_CALLBACK_ESTABLISHED:
             // Инициализируем структуру состояния (память уже выделена libwebsockets)
             memset(state, 0, sizeof(client_state_t));
-            state->fd = -1;                     // это WebSocket, не TCP
+            state->fd = -1;                     // Это WebSocket, а не TCP, поэтому файловый дескриптор не используется – ставим -1
             state->wsi = wsi;
             
             // Инициализируем указатели циклической очереди отправки
@@ -190,6 +198,7 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
             if (!state->db_conn) return -1;   // если не удалось — закрываем соединение
             
             // Сбрасываем таймаут ожидания рукопожатия (устанавливаем в 0 — без ограничения)
+            // Это предотвращает преждевременный разрыв соединения при медленных клиентах
             lws_set_timeout(wsi, PENDING_TIMEOUT_AWAITING_CLIENT_HS_SEND, 0);
 
             logger_write("[NETWORK] New WebSocket client connected");
@@ -204,23 +213,24 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
             append_to_buffer(state, in, len);
             
             // Разбираем буфер построчно (команды отделяются '\n')
-            char *start = state->ws_buffer;
-            char *newline;
-            while ((newline = strchr(start, '\n')) != NULL) {
+            char *start = state->ws_buffer; // Начало текущей необработанной строки
+            char *newline;  // Указатель на найденный символ перевода строки
+            while ((newline = strchr(start, '\n')) != NULL) { // Ищем '\n' в буфере
                 *newline = '\0';               // заменяем '\n' на '\0'
                 process_command(state, start); // обрабатываем одну команду
                 start = newline + 1;           // переходим к следующей строке
             }
 
-            // Сдвигаем необработанный хвост буфера в начало (если остались неполные данные)
-            size_t processed = start - state->ws_buffer;
+             // После обработки всех полных строк сдвигаем необработанный хвост буфера в начало
+            // (то, что осталось после последнего '\n' – неполная команда)
+            size_t processed = start - state->ws_buffer; // Сколько байт уже обработано
             if (processed > 0) {
-                size_t remaining = state->ws_buffer_len - processed;
+                size_t remaining = state->ws_buffer_len - processed; // Длина необработанного хвоста
                 if (remaining > 0) {
                     memmove(state->ws_buffer, start, remaining);
-                    state->ws_buffer_len = remaining;
+                    state->ws_buffer_len = remaining; // Обновляем длину на новый размер
                 } else {
-                    state->ws_buffer_len = 0;
+                    state->ws_buffer_len = 0; // Если хвоста нет – буфер пуст
                 }
                 state->ws_buffer[state->ws_buffer_len] = '\0';
             }
@@ -234,10 +244,12 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
             
             // Если в очереди отправки есть сообщения — берём первое и отправляем
             if (state->out_head != state->out_tail) {
+                // Берём первое сообщение из очереди (по индексу головы)
                 char *buf = state->out_queue[state->out_head];
                 size_t msg_len = state->out_queue_len[state->out_head];
                 
-                // Отправляем текстовый WebSocket-фрейм (буфер уже включает LWS_PRE)
+                //Отправляем текстовый WebSocket-фрейм.
+                // buf уже включает зарезервированное место LWS_PRE в начале, поэтому передаём buf+LWS_PRE
                 lws_write(wsi, (unsigned char *)buf + LWS_PRE, msg_len, LWS_WRITE_TEXT);
                 free(buf);   // освобождаем отправленный буфер
                 
@@ -246,7 +258,7 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
                 
                 // Если очередь не опустела, запрашиваем следующий вызов writable
                 if (state->out_head != state->out_tail) {
-                    lws_callback_on_writable(wsi);
+                    lws_callback_on_writable(wsi); // Просим libwebsockets снова вызвать этот callback, когда можно будет писать
                 }
             }
             
@@ -280,9 +292,9 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
 
                 // Очищаем очередь исходящих сообщений, чтобы избежать утечек памяти
                 pthread_mutex_lock(&state->write_lock);
-                while (state->out_head != state->out_tail) {
-                    free(state->out_queue[state->out_head]);
-                    state->out_head = (state->out_head + 1) % MAX_OUT_QUEUE;
+                while (state->out_head != state->out_tail) { // Пока очередь не пуста
+                    free(state->out_queue[state->out_head]); // Освобождаем каждое сообщение
+                    state->out_head = (state->out_head + 1) % MAX_OUT_QUEUE; // Сдвигаем голову
                 }
                 pthread_mutex_unlock(&state->write_lock);
                 
@@ -306,17 +318,19 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
 static struct lws_protocols protocols[] = {
     {
         "messenger-protocol",        // имя протокола, должно совпадать с клиентским
-        callback_ws,                 // callback-функция для этого протокола
-        sizeof(client_state_t),      // размер пользовательских данных на одно соединение
-        10 * 1024 * 1024,            // максимальный размер входящего фрейма (10 МБ)
-        0, NULL, 0
+        callback_ws,                 // callback-функция, которая будет вызываться для всех событий этого протокола
+        sizeof(client_state_t),       // размер пользовательских данных, которые libwebsockets выделит для каждого соединения (здесь – структура client_state_t)
+        10 * 1024 * 1024,             // максимальный размер входящего WebSocket‑фрейма (10 МБ); фреймы большего размера будут отклонены
+        0, NULL, 0  // идентификатор протокола (не используется, можно 0), // пользовательские данные для всего протокола (не используется), // размер исходящего буфера для отправки (0 – использовать значение по умолчанию)
     },
     { 
         "http",                      // встроенный протокол HTTP
-        lws_callback_http_dummy,     // заглушка (файлы раздаются через mount)
-        0, 0, 0, NULL, 0 
+        lws_callback_http_dummy,     // callback-заглушка, т.к. реальную обработку HTTP берёт на себя mount (раздача статических файлов)
+        0, // для HTTP данные на соединение не нужны
+        0, //(не используется для HTTP)
+        0, NULL, 0 
     },
-    { NULL, NULL, 0, 0, 0, NULL, 0 } // признак конца массива
+    { NULL, NULL, 0, 0, 0, NULL, 0 } // терминатор: нулевой указатель на имя протокола сигнализирует libwebsockets о конце списка
 };
 
 /*
@@ -328,8 +342,9 @@ static struct lws_protocols protocols[] = {
 void* ws_server_thread(void *arg) {
     (void)arg;   // аргумент не используется
     init_active_users();   // подготовка реестра активных пользователей
-    
+    // Структура для передачи параметров создания контекста libwebsockets
     struct lws_context_creation_info info;
+    // Обнуляем всю структуру информации (важно, т.к. в ней есть указатели, которые мы заполним явно)
     memset(&info, 0, sizeof(info));
     info.port = config.ws_port;                // порт из конфигурации
     info.protocols = protocols;                // наши протоколы
@@ -342,7 +357,7 @@ void* ws_server_thread(void *arg) {
    
     // Включаем глобальную инициализацию SSL (для WSS)
     info.options |= LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
-    info.alpn = "http/1.1";                    // используем HTTP/1.1 (ALPN)
+    info.alpn = "http/1.1";                    // Задаём протокол прикладного уровня ALPN – "http/1.1" (чтобы браузеры правильно согласовывали протокол)
 
     // Пути к SSL-сертификату и приватному ключу (должны существовать)
     info.ssl_cert_filepath = "cert.pem"; 

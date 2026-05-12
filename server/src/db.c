@@ -70,7 +70,7 @@ bool db_register_user(PGconn *conn, const char *login, const char *password, con
     // Параметризованный запрос: $1 заменяется на login 
     PGresult *check_res = PQexecParams(conn,
         "SELECT id FROM users WHERE username = $1",
-        1, NULL, check_params, NULL, NULL, 0);
+        1, NULL, check_params, NULL, NULL, 0); // количество параметров в запросе, массив типов параметров, массив значений параметров,длины параметров,формат параметров, формат результата (0 - строка, 1 - бинарный)
     
     // Если запрос вернул хотя бы одну строку — пользователь уже существует
     if (PQresultStatus(check_res) == PGRES_TUPLES_OK && PQntuples(check_res) > 0) {
@@ -81,7 +81,7 @@ bool db_register_user(PGconn *conn, const char *login, const char *password, con
 
     // Шаг 2: хеширование пароля
     // Генерируем случайную соль для bcrypt
-    char *hash = crypt_gensalt(BCRYPT_PREFIX, BCRYPT_COST, NULL, 0);
+    char *hash = crypt_gensalt(BCRYPT_PREFIX, BCRYPT_COST, NULL, 0); // доп. случайные данные для соли, размер доп. данных
     if (!hash) return false;  // ошибка генерации соли
     // Вычисляем хеш пароля с полученной солью
     char *hashed_password = crypt(password, hash);
@@ -104,7 +104,7 @@ bool db_register_user(PGconn *conn, const char *login, const char *password, con
     }
 
     // Извлекаем полученный user_id (первое поле первой строки)
-    int user_id = atoi(PQgetvalue(res, 0, 0));
+    int user_id = atoi(PQgetvalue(res, 0, 0)); //номер строки, номер столбца
     PQclear(res);
 
     // Шаг 4: если передан публичный ключ — сохраняем его в той же транзакции
@@ -176,7 +176,7 @@ int db_get_user_id(PGconn *conn, const char *login) {
 int db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const char *content, int reply_to_id) {
     // Массив параметров для запроса (максимум 5)
     const char *params[5];
-    char s_id[12], cid_s[12], rt_id[12];
+    char s_id[12], cid_s[12], rt_id[12]; // id отправителя, чата, id сообщения на которое отвечают
     
     // Получаем или создаём ID приватного чата между двумя пользователями
     int chat_id = db_create_private_chat_if_not_exists(conn, sender_id, recipient_id);
@@ -305,9 +305,12 @@ void db_log_event(PGconn *conn, const char *event_type, int user_id, const char 
  */
 char* db_search_users(PGconn *conn, const char *query, int exclude_user_id) {
     const char *params[2];
+    // Буфер для хранения exclude_user_id как строки
     char uid_s[12];
     sprintf(uid_s, "%d", exclude_user_id);
-    // Формируем шаблон для поиска: %query%
+    // Формируем шаблон поиска для ILIKE:
+    // если query = "alex", получится "%alex%"
+    // это позволяет искать совпадения по подстроке
     char pattern[256];
     snprintf(pattern, sizeof(pattern), "%%%s%%", query);
     params[0] = pattern;

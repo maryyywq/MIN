@@ -22,12 +22,12 @@ static volatile bool pool_running = true; // флаг работы пула (vol
  */
 static void queue_init(task_queue_t *q, size_t capacity) {
     q->sockets = malloc(capacity * sizeof(int));  // выделяем память под дескрипторы
-    q->capacity = capacity;                        // запоминаем ёмкость
+    q->capacity = capacity;                        // Запоминаем максимальную ёмкость очереди
     q->size = 0;                                   // текущее количество задач
     q->head = 0;                                   // индекс головы (откуда извлекаем)
     q->tail = 0;                                   // индекс хвоста (куда добавляем)
     pthread_mutex_init(&q->mutex, NULL);           // инициализируем мьютекс
-    pthread_cond_init(&q->cond, NULL);             // инициализируем условную переменную
+    pthread_cond_init(&q->cond, NULL);             // инициализируем условную переменную для ожидания изменений очереди
 }
 
 /*
@@ -49,7 +49,7 @@ static void queue_push(task_queue_t *q, int fd) {
     
     // Пока очередь заполнена и пул работает — ждём (условная переменная освободит мьютекс и заблокирует поток)
     while (q->size == q->capacity && pool_running) {
-        pthread_cond_wait(&q->cond, &q->mutex);
+        pthread_cond_wait(&q->cond, &q->mutex); // Блокируем текущий поток, отпуская мьютекс; просыпаемся при сигнале
     }
     
     // Если пул останавливается (pool_running == false), выходим, не добавляя задачу
@@ -88,7 +88,7 @@ static int queue_pop(task_queue_t *q) {
     }
     
     // Извлекаем головной элемент
-    int fd = q->sockets[q->head];
+    int fd = q->sockets[q->head]; // Берём сокет из головы очереди
     q->head = (q->head + 1) % q->capacity;   // сдвигаем head
     q->size--;                                // уменьшаем счётчик
     
