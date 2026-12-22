@@ -329,13 +329,14 @@ char *db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit
     int_text_t a, b, lim;
     const char *params[] = {int_text(&a, user1_id), int_text(&b, user2_id), int_text(&lim, limit)};
     return fetch_text(conn, __func__,
-        "SELECT " ONE_LINE_JSON("json_agg(t)") " FROM ("
+        "SELECT " ONE_LINE_JSON("json_build_object('chat', (SELECT username FROM users WHERE id = $2::int),"
+        "  'messages', COALESCE(json_agg(t), '[]'))") " FROM ("
         "  SELECT m.id, m.sender_id, m.content, m.sent_at, m.edited_at, m.deleted, m.reply_to_id, "
         REACTIONS_JSON
         "  FROM messages m WHERE m.chat_type = 'private' AND m.chat_id = ("
         "    SELECT id FROM private_chats WHERE user1_id = LEAST($1::int, $2::int) AND user2_id = GREATEST($1::int, $2::int))"
         "  ORDER BY m.sent_at DESC LIMIT $3"
-        ") t", 3, params, "[]");
+        ") t", 3, params, "{}");
 }
 
 /* ---------- Действия с сообщениями ---------- */
@@ -468,14 +469,14 @@ char *db_get_group_history(PGconn *conn, int group_id, int limit) {
     int_text_t gid, lim;
     const char *params[] = {int_text(&gid, group_id), int_text(&lim, limit)};
     return fetch_text(conn, __func__,
-        "SELECT " ONE_LINE_JSON("json_agg(t)") " FROM ("
+        "SELECT " ONE_LINE_JSON("json_build_object('group_id', $1::int, 'messages', COALESCE(json_agg(t), '[]'))") " FROM ("
         "  SELECT m.id, m.sender_id, m.content, m.sent_at, m.edited_at, m.deleted, m.reply_to_id,"
         "    u.username AS sender_login, u.display_name AS sender_name, u.avatar_url AS sender_avatar, "
         REACTIONS_JSON
         "  FROM messages m JOIN users u ON m.sender_id = u.id"
         "  WHERE m.chat_type = 'group' AND m.chat_id = $1"
         "  ORDER BY m.sent_at DESC LIMIT $2"
-        ") t", 2, params, "[]");
+        ") t", 2, params, "{}");
 }
 
 char *db_get_group_keys(PGconn *conn, int group_id) {

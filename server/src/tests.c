@@ -486,7 +486,7 @@ void test_access_control(void) {
     ASSERT_REPLY(mallory, "ERROR", "GROUP_HISTORY %d", group);
     ASSERT_REPLY(mallory, "ERROR", "GET_GROUP_MEMBERS %d", group);
     ASSERT_REPLY(mallory, "ERROR", "GET_GROUP_KEYS %d", group);
-    ASSERT_REPLY(mallory, "ERROR", "SEND_GROUP %d spam", group);
+    ASSERT_REPLY(mallory, "SEND_FAILED 7", "SEND_GROUP %d REF 7 spam", group);
     ASSERT_REPLY(mallory, "ERROR", "UPDATE_GROUP %d NAME \"pwned\"", group);
     ASSERT_REPLY(mallory, "ERROR", "ADD_GROUP_MEMBER %d test_user_mallory sealed", group);
     ASSERT_REPLY(mallory, "ERROR", "REMOVE_GROUP_MEMBER %d test_user_bob", group);
@@ -500,8 +500,16 @@ void test_access_control(void) {
 
     // Неудача не выдаётся за успех
     ASSERT_REPLY(mallory, "ERROR", "EDIT_MESSAGE %d hacked", msg);
-    ASSERT_REPLY(alice, "ERROR", "SEND test_user_nobody hi");
-    ASSERT_REPLY(alice, "ERROR", "SEND test_user_alice hi");
+    ASSERT_REPLY(alice, "SEND_FAILED 5", "SEND test_user_nobody REF 5 hi");
+    ASSERT_REPLY(alice, "SEND_FAILED 0", "SEND test_user_alice hi");
+
+    // Номер REF возвращается вместе с id сообщения, в историю он не попадает
+    int id, ref;
+    assert(sscanf(run(alice, "SEND test_user_bob REF 42 REPLY_TO %d second", msg), "SENT %d %d", &id, &ref) == 2);
+    assert(id > msg && ref == 42);
+    const char *history = run(bob, "HISTORY test_user_alice");
+    assert(strstr(history, "\"chat\" : \"test_user_alice\"") && strstr(history, "\"content\":\"second\""));
+
     ASSERT_REPLY(mallory, "ERROR", "LEAVE_GROUP %d", group);
 
     // Удалить сообщение может только автор, и содержимое после этого не отдаётся

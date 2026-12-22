@@ -101,11 +101,11 @@ static char *next_quoted(char **args) {
     return start + 1;
 }
 
-/* Необязательный префикс "REPLY_TO <id> " перед текстом сообщения. */
-static int take_reply_id(char **args) {
-    static const char prefix[] = "REPLY_TO ";
-    if (strncmp(*args, prefix, sizeof(prefix) - 1) != 0) return 0;
-    *args += sizeof(prefix) - 1;
+/* Необязательная пара "<key> <число> " перед текстом сообщения; 0, если её нет. */
+static int take_option(char **args, const char *key) {
+    size_t len = strlen(key);
+    if (strncmp(*args, key, len) != 0 || (*args)[len] != ' ') return 0;
+    *args += len + 1;
     return next_id(args);
 }
 
@@ -287,25 +287,33 @@ static void cmd_get_chats(client_state_t *state, char *args) {
     send_json(state, "CHATS", db_get_chats(state->db_conn, state->user_id));
 }
 
+/*
+ * Клиент может пометить сообщение номером (REF): он возвращается в ответе,
+ * иначе при быстрой отправке не понять, к какому сообщению относится SENT.
+ */
+static void send_message_result(client_state_t *state, const char *status, int message_id, int ref) {
+    char reply[64];
+    if (message_id > 0) snprintf(reply, sizeof(reply), "%d %d", message_id, ref);
+    else snprintf(reply, sizeof(reply), "%d", ref);
+    send_response(state, message_id > 0 ? status : "SEND_FAILED", reply);
+}
+
 static void cmd_send(client_state_t *state, char *args) {
     int recipient_id = db_get_user_id(state->db_conn, next_word(&args));
-    if (recipient_id == 0 || recipient_id == state->user_id) {
-        send_response(state, "ERROR", "Unknown recipient");
-        return;
+    int ref = take_option(&args, "REF");
+    int reply_id = take_option(&args, "REPLY_TO");
+    int message_id = 0;
+    if (recipient_id > 0 && recipient_id != state->user_id && *args) {
+        message_id = db_save_private_message(state->db_conn, state->user_id, recipient_id, args, reply_id);
     }
-    int reply_id = take_reply_id(&args);
-    if (!*args) return bad_arguments(state);
-    int message_id = db_save_private_message(state->db_conn, state->user_id, recipient_id, args, reply_id);
-    if (message_id == 0) {
-        send_response(state, "ERROR", "Message not sent");
-        return;
-    }
-    send_id(state, "SENT", message_id);
+    send_message_result(state, "SENT", message_id, ref);
+    if (message_id == 0) return;
     ws_notify(recipient_id, "NEW_MESSAGE", state->login);
 }
 
 static void cmd_history(client_state_t *state, char *args) {
     int other_id = db_get_user_id(state->db_conn, next_word(&args));
+    if (other_id == 0) return bad_arguments(state);
     send_json(state, "HISTORY", db_get_private_history(state->db_conn, state->user_id, other_id, HISTORY_LIMIT));
 }
 
@@ -348,12 +356,17 @@ static void cmd_react(client_state_t *state, char *args) {
 
 /* ---------- Группы ---------- */
 
-/* Проверяет роль в группе; если прав не хватает, сам отвечает ошибкой. */
-static bool require_role(client_state_t *state, int group_id, bool admin) {
+static bool has_role(client_state_t *state, int group_id, bool admin) {
     char *role = db_get_user_role_in_group(state->db_conn, group_id, state->user_id);
     bool allowed = role && (!admin || strcmp(role, "admin") == 0);
-    if (!allowed) send_response(state, "ERROR", role ? "Only admins can do this" : "Not a group member");
     free(role);
+    return allowed;
+}
+
+/* Как has_role, но при нехватке прав сам отвечает ошибкой. */
+static bool require_role(client_state_t *state, int group_id, bool admin) {
+    bool allowed = has_role(state, group_id, admin);
+    if (!allowed) send_response(state, "ERROR", admin ? "Only group admins can do this" : "Not a group member");
     return allowed;
 }
 
@@ -390,15 +403,14 @@ static void cmd_update_group(client_state_t *state, char *args) {
 static void cmd_send_group(client_state_t *state, char *args) {
     int group_id = next_id(&args);
     if (!group_id) return bad_arguments(state);
-    if (!require_role(state, group_id, false)) return;
-    int reply_id = take_reply_id(&args);
-    if (!*args) return bad_arguments(state);
-    int message_id = db_save_group_message(state->db_conn, group_id, state->user_id, args, reply_id);
-    if (message_id == 0) {
-        send_response(state, "ERROR", "Message not sent");
-        return;
+    int ref = take_option(&args, "REF");
+    int reply_id = take_option(&args, "REPLY_TO");
+    int message_id = 0;
+    if (*args && has_role(state, group_id, false)) {
+        message_id = db_save_group_message(state->db_conn, group_id, state->user_id, args, reply_id);
     }
-    send_id(state, "GROUP_MESSAGE_SENT", message_id);
+    send_message_result(state, "GROUP_MESSAGE_SENT", message_id, ref);
+    if (message_id == 0) return;
 
     char note[96];
     snprintf(note, sizeof(note), "%d %s", group_id, state->login);

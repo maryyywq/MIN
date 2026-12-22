@@ -53,6 +53,7 @@ char *db_get_public_key(PGconn *conn, int user_id);
 /* Личные чаты */
 int db_create_private_chat_if_not_exists(PGconn *conn, int user1_id, int user2_id);
 int db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const char *content, int reply_to_id);
+/* {"chat": "<username user2_id>", "messages": [...]}, новые сообщения первыми */
 char *db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit);
 
 /* Действия с сообщениями */
@@ -72,6 +73,7 @@ char *db_get_group_members(PGconn *conn, int group_id);
 char *db_get_user_role_in_group(PGconn *conn, int group_id, int user_id);
 bool db_update_group_info(PGconn *conn, int group_id, const char *name, const char *avatar);
 int db_save_group_message(PGconn *conn, int group_id, int sender_id, const char *content, int reply_to_id);
+/* {"group_id": <id>, "messages": [...]}, новые сообщения первыми */
 char *db_get_group_history(PGconn *conn, int group_id, int limit);
 char *db_get_group_keys(PGconn *conn, int group_id);
 
