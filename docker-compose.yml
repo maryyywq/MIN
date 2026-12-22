@@ -1,0 +1,56 @@
+# docker compose up --build, then open https://localhost:8443
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: messenger
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: "123"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      # Runs only when the volume is empty, so restarts keep the data.
+      - ./server/sql/script.sql:/docker-entrypoint-initdb.d/script.sql:ro
+    healthcheck:
+      # -h: during initialization PostgreSQL listens on the Unix socket only
+      test: pg_isready -h 127.0.0.1 -U admin -d messenger
+      interval: 2s
+      retries: 30
+
+  # Creates a self-signed certificate on the first run.
+  certs:
+    image: alpine/openssl
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        [ -f /certs/key.pem ] || openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+          -keyout /certs/key.pem -out /certs/cert.pem \
+          -subj /CN=localhost -addext subjectAltName=DNS:localhost
+        # The C server does not run as root and has to read the key.
+        chmod 644 /certs/key.pem
+    volumes:
+      - certs:/certs
+
+  server:
+    build: ./server
+    # The server reads the certificate from its working directory.
+    command: sh -c "ln -sf /certs/cert.pem /certs/key.pem . && exec min-server config.conf"
+    volumes:
+      - ./docker/server.conf:/app/config.conf:ro
+      - certs:/certs:ro
+      - uploads:/app/uploads
+    depends_on:
+      db: { condition: service_healthy }
+      certs: { condition: service_completed_successfully }
+
+  web:
+    build: ./web-client
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - certs:/certs:ro
+    depends_on: [server]
+
+volumes:
+  db-data:
+  certs:
+  uploads:
