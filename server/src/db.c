@@ -173,7 +173,9 @@ char *db_search_users(PGconn *conn, const char *query, int exclude_user_id) {
         "SELECT " ONE_LINE_JSON("json_agg(t)") " FROM ("
         "  SELECT id, username, COALESCE(display_name, username) AS display_name, status, avatar_url"
         "  FROM users"
-        "  WHERE (username ILIKE '%' || $1 || '%' OR display_name ILIKE '%' || $1 || '%') AND id != $2"
+        /* POSITION, а не ILIKE: '%' и '_' в запросе — обычные символы */
+        "  WHERE (POSITION(LOWER($1) IN LOWER(username)) > 0 OR POSITION(LOWER($1) IN LOWER(display_name)) > 0)"
+        "    AND id != $2"
         "  ORDER BY username LIMIT 20"
         ") t", 2, params, "[]");
 }

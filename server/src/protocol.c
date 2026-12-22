@@ -52,6 +52,35 @@ static char *next_word(char **args) {
     return word;
 }
 
+static int hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    c = tolower((unsigned char)c);
+    return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+/*
+ * Раскодирует %XX на месте: так в аргументах передаются пробелы и кавычки.
+ * NULL, если последовательность некорректна или внутри есть управляющие символы.
+ */
+static char *decode_text(char *text) {
+    if (!text) return NULL;
+    char *out = text;
+    for (const char *in = text; *in; in++) {
+        char c = *in;
+        if (c == '%') {
+            int high = hex_digit(in[1]);
+            int low = high < 0 ? -1 : hex_digit(in[2]);
+            if (low < 0) return NULL;
+            c = (char)(high << 4 | low);
+            in += 2;
+        }
+        if (iscntrl((unsigned char)c)) return NULL;
+        *out++ = c;
+    }
+    *out = '\0';
+    return text;
+}
+
 /* Положительный числовой идентификатор или 0, если его нет либо он некорректен. */
 static int next_id(char **args) {
     char *word = next_word(args);
@@ -86,10 +115,36 @@ static void bad_arguments(client_state_t *state) {
 
 /* ---------- Учётная запись ---------- */
 
+#define MIN_PASSWORD 6
+#define MAX_PASSWORD 72     /* bcrypt отбрасывает всё, что длиннее */
+
+static bool is_valid_password(const char *password) {
+    size_t len = password ? strlen(password) : 0;
+    return len >= MIN_PASSWORD && len <= MAX_PASSWORD;
+}
+
+/* Двоеточие запрещено: клиент обозначает группы как "g:<id>:<name>". */
+static bool is_valid_login(const char *login) {
+    if (!login || strlen(login) >= sizeof(((client_state_t *)0)->login)) return false;
+    for (const char *c = login; *c; c++) {
+        if (iscntrl((unsigned char)*c) || strchr(":\"%", *c)) return false;
+    }
+    return true;
+}
+
 static void cmd_register(client_state_t *state, char *args) {
     char *login = next_word(&args);
-    char *password = next_word(&args);
-    if (login && password && db_register_user(state->db_conn, login, password, args)) {
+    char *password = decode_text(next_word(&args));
+    char *public_key = next_word(&args);
+    if (!is_valid_login(login)) {
+        send_response(state, "ERROR", "Invalid username");
+    } else if (!is_valid_password(password)) {
+        send_response(state, "ERROR", "Password must be 6 to 72 bytes long");
+    } else if (!public_key) {
+        bad_arguments(state);
+    } else if (db_get_user_id(state->db_conn, login) > 0) {
+        send_response(state, "ERROR", "Username already exists");
+    } else if (db_register_user(state->db_conn, login, password, public_key)) {
         logger_write("[AUTH] New user registered: '%s'", login);
         send_response(state, "OK", "Registration successful");
     } else {
@@ -99,7 +154,7 @@ static void cmd_register(client_state_t *state, char *args) {
 
 static void cmd_login(client_state_t *state, char *args) {
     char *login = next_word(&args);
-    char *password = next_word(&args);
+    char *password = decode_text(next_word(&args));
     int user_id = db_check_credentials(state->db_conn, login, password);
     if (user_id == 0) {
         send_response(state, "ERROR", "Invalid credentials");
@@ -128,7 +183,7 @@ static void cmd_get_profile(client_state_t *state, char *args) {
 static void parse_name_and_avatar(char *args, const char *name_key, char **name, char **avatar) {
     char *key;
     while ((key = next_word(&args))) {
-        char *value = next_quoted(&args);
+        char *value = decode_text(next_quoted(&args));
         if (strcmp(key, name_key) == 0) *name = value;
         else if (strcmp(key, "AVATAR") == 0) *avatar = value;
     }
@@ -150,7 +205,9 @@ static void cmd_update_profile(client_state_t *state, char *args) {
 }
 
 static void cmd_search_users(client_state_t *state, char *args) {
-    send_json(state, "SEARCH_RESULT", db_search_users(state->db_conn, args, state->user_id));
+    char *query = decode_text(args);
+    if (!query || !*query) return bad_arguments(state);
+    send_json(state, "SEARCH_RESULT", db_search_users(state->db_conn, query, state->user_id));
 }
 
 static void cmd_update_public_key(client_state_t *state, char *args) {
@@ -253,8 +310,9 @@ static bool require_role(client_state_t *state, int group_id, bool admin) {
 }
 
 static void cmd_create_group(client_state_t *state, char *args) {
-    if (!*args) return bad_arguments(state);
-    int group_id = db_create_group(state->db_conn, args, state->user_id);
+    char *name = decode_text(args);
+    if (!name || !*name) return bad_arguments(state);
+    int group_id = db_create_group(state->db_conn, name, state->user_id);
     if (group_id > 0 && db_add_group_member(state->db_conn, group_id, state->user_id)) {
         logger_write("[GROUP] User %d created group %d", state->user_id, group_id);
         send_id(state, "OK", group_id);
