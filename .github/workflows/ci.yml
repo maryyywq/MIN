@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: messenger
+          POSTGRES_USER: admin
+          POSTGRES_PASSWORD: "123"
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U admin -d messenger" --health-interval 2s --health-retries 30
+    defaults:
+      run:
+        shell: bash # with pipefail, so that "make test | tee" fails when the tests do
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libraries
+        run: sudo apt-get update && sudo apt-get install -y libpq-dev libsodium-dev libssl-dev libwebsockets-dev
+      - name: Build
+        run: make
+      - name: Load the schema
+        run: psql "postgresql://admin:123@localhost/messenger" -v ON_ERROR_STOP=1 -f sql/script.sql
+      - name: Test with address and undefined behaviour sanitizers
+        run: |
+          cp example.conf config.conf
+          make clean
+          make test CC="gcc -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=undefined" | tee test.log
+          # A skipped database test must not look like a passed one.
+          if grep -F '[SKIP]' test.log; then exit 1; fi
+
+  client:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web-client/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start everything and wait for the web page
+        run: |
+          docker compose up --build --detach
+          curl --insecure --silent --show-error --fail --retry 20 --retry-delay 2 --retry-all-errors --output page.html https://localhost:8443
+          grep '<title>MIN</title>' page.html
+      - name: Check that the C server answers through nginx
+        run: |
+          # 404 comes from the C server; without it nginx would answer 502.
+          test "$(curl --insecure --silent --output /dev/null --write-out '%{http_code}' https://localhost:8443/uploads/none.png)" = 404
+      - if: failure()
+        run: docker compose logs
