@@ -65,6 +65,19 @@ static int fetch_int(PGconn *conn, const char *context, const char *sql,
     return value;
 }
 
+static id_list_t fetch_ids(PGconn *conn, const char *context, const char *sql,
+                           int count, const char *const *params) {
+    PGresult *res = run_query(conn, context, sql, count, params);
+    id_list_t list = {0};
+    int rows = PQntuples(res);
+    if (rows > 0 && (list.ids = malloc(rows * sizeof(int)))) {
+        list.count = rows;
+        for (int i = 0; i < rows; i++) list.ids[i] = atoi(PQgetvalue(res, i, 0));
+    }
+    PQclear(res);
+    return list;
+}
+
 static bool run_simple(PGconn *conn, const char *sql) {
     return run_command(conn, sql, sql, 0, NULL) >= 0;
 }
@@ -279,6 +292,15 @@ bool db_save_public_key(PGconn *conn, int user_id, const char *public_key) {
         "ON CONFLICT (user_id) DO UPDATE SET public_key = $2, updated_at = NOW()", 2, params) == 1;
 }
 
+id_list_t db_reset_group_keys(PGconn *conn, int user_id) {
+    int_text_t uid;
+    const char *params[] = {int_text(&uid, user_id)};
+    run_command(conn, __func__, "DELETE FROM group_keys WHERE user_id = $1", 1, params);
+    return fetch_ids(conn, __func__,
+        "UPDATE group_chats SET key_stale = TRUE WHERE id IN "
+        "(SELECT group_id FROM group_members WHERE user_id = $1) RETURNING id", 1, params);
+}
+
 char *db_get_public_key(PGconn *conn, int user_id) {
     int_text_t uid;
     const char *params[] = {int_text(&uid, user_id)};
@@ -356,20 +378,12 @@ bool db_can_access_message(PGconn *conn, int message_id, int user_id) {
 id_list_t db_get_message_audience(PGconn *conn, int message_id, int exclude_user_id) {
     int_text_t mid, uid;
     const char *params[] = {int_text(&mid, message_id), int_text(&uid, exclude_user_id)};
-    PGresult *res = run_query(conn, __func__,
+    return fetch_ids(conn, __func__,
         "SELECT u.id FROM messages m JOIN users u ON u.id != $2 WHERE m.id = $1 AND ("
         "  (m.chat_type = 'private' AND EXISTS (SELECT 1 FROM private_chats pc"
         "     WHERE pc.id = m.chat_id AND u.id IN (pc.user1_id, pc.user2_id)))"
         "  OR (m.chat_type = 'group' AND EXISTS (SELECT 1 FROM group_members gm"
         "     WHERE gm.group_id = m.chat_id AND gm.user_id = u.id)))", 2, params);
-    id_list_t list = {0};
-    int rows = PQntuples(res);
-    if (rows > 0 && (list.ids = malloc(rows * sizeof(int)))) {
-        list.count = rows;
-        for (int i = 0; i < rows; i++) list.ids[i] = atoi(PQgetvalue(res, i, 0));
-    }
-    PQclear(res);
-    return list;
 }
 
 bool db_edit_message(PGconn *conn, int message_id, int sender_id, const char *new_content) {
@@ -418,21 +432,78 @@ bool db_add_group_member(PGconn *conn, int group_id, int user_id) {
         "FROM group_chats WHERE id = $1 ON CONFLICT DO NOTHING", 2, params) >= 0;
 }
 
-bool db_add_group_member_with_key(PGconn *conn, int group_id, int user_id, const char *encrypted_key) {
-    if (!db_add_group_member(conn, group_id, user_id)) return false;
-
-    int_text_t gid, uid;
-    const char *params[] = {int_text(&gid, group_id), int_text(&uid, user_id), encrypted_key};
+static bool save_group_key(PGconn *conn, int group_id, int user_id, int version, const char *sealed_key) {
+    int_text_t gid, uid, ver;
+    const char *params[] = {int_text(&gid, group_id), int_text(&uid, user_id), int_text(&ver, version), sealed_key};
     return run_command(conn, __func__,
-        "INSERT INTO group_keys (group_id, user_id, encrypted_key) VALUES ($1, $2, $3) "
-        "ON CONFLICT (group_id, user_id) DO UPDATE SET encrypted_key = $3", 3, params) == 1;
+        "INSERT INTO group_keys (group_id, user_id, key_version, encrypted_key) "
+        "SELECT group_id, user_id, $3::int, $4 FROM group_members WHERE group_id = $1 AND user_id = $2 "
+        "ON CONFLICT (group_id, user_id, key_version) DO UPDATE SET encrypted_key = $4", 4, params) == 1;
+}
+
+bool db_add_group_member_with_key(PGconn *conn, int group_id, int user_id, int version, const char *sealed_key) {
+    int_text_t gid, ver;
+    const char *params[] = {int_text(&gid, group_id), int_text(&ver, version)};
+    run_simple(conn, "BEGIN");
+    /* Условие не даёт раздать ключ, который другой администратор уже успел сменить. */
+    bool ok = run_command(conn, __func__,
+            "UPDATE group_chats SET key_version = $2::int "
+            "WHERE id = $1 AND (key_version = $2::int OR (key_version = 0 AND $2::int = 1))", 2, params) == 1
+        && db_add_group_member(conn, group_id, user_id)
+        && save_group_key(conn, group_id, user_id, version, sealed_key);
+    run_simple(conn, ok ? "COMMIT" : "ROLLBACK");
+    return ok;
+}
+
+bool db_rotate_group_key(PGconn *conn, int group_id, int version, const sealed_key_t *keys, size_t count) {
+    int_text_t gid, ver, total;
+    const char *params[] = {int_text(&gid, group_id), int_text(&ver, version), int_text(&total, (int)count)};
+    run_simple(conn, "BEGIN");
+    bool ok = run_command(conn, __func__,
+        "UPDATE group_chats SET key_version = $2::int, key_stale = FALSE "
+        "WHERE id = $1 AND key_version = $2::int - 1 "
+        "AND (SELECT COUNT(*) FROM group_members WHERE group_id = $1) = $3::int", 3, params) == 1;
+    for (size_t i = 0; ok && i < count; i++) {
+        ok = save_group_key(conn, group_id, keys[i].user_id, version, keys[i].key);
+    }
+    /* Повторы в списке перезаписали бы друг друга: проверяем, что ключ получил каждый участник. */
+    ok = ok && fetch_int(conn, __func__,
+        "SELECT 1 WHERE (SELECT COUNT(*) FROM group_keys WHERE group_id = $1 AND key_version = $2) = $3::int",
+        3, params) == 1;
+    run_simple(conn, ok ? "COMMIT" : "ROLLBACK");
+    return ok;
 }
 
 bool db_remove_group_member(PGconn *conn, int group_id, int user_id) {
     int_text_t gid, uid;
     const char *params[] = {int_text(&gid, group_id), int_text(&uid, user_id)};
-    return run_command(conn, __func__,
-        "DELETE FROM group_members WHERE group_id = $1 AND user_id = $2", 2, params) == 1;
+    run_simple(conn, "BEGIN");
+    bool ok = run_command(conn, __func__,
+            "DELETE FROM group_members WHERE group_id = $1 AND user_id = $2", 2, params) == 1
+        && run_command(conn, __func__,
+            "DELETE FROM group_keys WHERE group_id = $1 AND user_id = $2", 2, params) >= 0
+        && run_command(conn, __func__,
+            "UPDATE group_chats SET key_stale = TRUE WHERE id = $1", 1, params) == 1
+        /* Без администратора некому сменить ключ: передаём роль самому давнему участнику. */
+        && run_command(conn, __func__,
+            "UPDATE group_members SET role = 'admin' WHERE group_id = $1 AND user_id = ("
+            "  SELECT user_id FROM group_members WHERE group_id = $1 ORDER BY joined_at, user_id LIMIT 1)"
+            " AND NOT EXISTS (SELECT 1 FROM group_members WHERE group_id = $1 AND role = 'admin')", 1, params) >= 0
+        /* Группа без участников никому не доступна. */
+        && run_command(conn, __func__,
+            "DELETE FROM messages WHERE chat_type = 'group' AND chat_id = $1"
+            " AND NOT EXISTS (SELECT 1 FROM group_members WHERE group_id = $1)", 1, params) >= 0
+        && run_command(conn, __func__,
+            "DELETE FROM group_chats WHERE id = $1"
+            " AND NOT EXISTS (SELECT 1 FROM group_members WHERE group_id = $1)", 1, params) >= 0;
+    run_simple(conn, ok ? "COMMIT" : "ROLLBACK");
+    return ok;
+}
+
+id_list_t db_get_group_member_ids(PGconn *conn, int group_id) {
+    int_text_t gid;
+    const char *params[] = {int_text(&gid, group_id)};
+    return fetch_ids(conn, __func__, "SELECT user_id FROM group_members WHERE group_id = $1", 1, params);
 }
 
 char *db_get_group_members(PGconn *conn, int group_id) {
@@ -479,12 +550,16 @@ char *db_get_group_history(PGconn *conn, int group_id, int limit) {
         ") t", 2, params, "{}");
 }
 
-char *db_get_group_keys(PGconn *conn, int group_id) {
-    int_text_t gid;
-    const char *params[] = {int_text(&gid, group_id)};
+char *db_get_group_keys(PGconn *conn, int group_id, int user_id) {
+    int_text_t gid, uid;
+    const char *params[] = {int_text(&gid, group_id), int_text(&uid, user_id)};
     return fetch_text(conn, __func__,
-        "SELECT " ONE_LINE_JSON("json_object_agg(user_id, encrypted_key)") " FROM group_keys WHERE group_id = $1",
-        1, params, "{}");
+        "SELECT " ONE_LINE_JSON("json_build_object("
+        "  'group_id', gc.id, 'version', gc.key_version, 'stale', gc.key_stale, 'role', gm.role,"
+        "  'keys', (SELECT COALESCE(json_object_agg(key_version, encrypted_key), '{}') FROM group_keys gk"
+        "           WHERE gk.group_id = gc.id AND gk.user_id = gm.user_id))") " "
+        "FROM group_chats gc JOIN group_members gm ON gm.group_id = gc.id AND gm.user_id = $2 "
+        "WHERE gc.id = $1", 2, params, "{}");
 }
 
 /* ---------- Список чатов ---------- */

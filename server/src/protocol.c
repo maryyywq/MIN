@@ -40,6 +40,13 @@ static void broadcast_message_update(client_state_t *state, int message_id) {
     notify_users(db_get_message_audience(state->db_conn, message_id, state->user_id), "MESSAGE_UPDATED", id);
 }
 
+/* Участники перечитают ключи группы; администратор, увидев stale, сменит ключ. */
+static void notify_group_keys(client_state_t *state, int group_id) {
+    char id[16];
+    snprintf(id, sizeof(id), "%d", group_id);
+    notify_users(db_get_group_member_ids(state->db_conn, group_id), "GROUP_KEY_UPDATED", id);
+}
+
 /* ---------- Разбор аргументов ---------- */
 
 /* Отрезает от args следующее слово; NULL, если слов больше нет. */
@@ -260,11 +267,22 @@ static void cmd_search_users(client_state_t *state, char *args) {
 
 static void cmd_update_public_key(client_state_t *state, char *args) {
     char *key = next_word(&args);
-    if (key && db_save_public_key(state->db_conn, state->user_id, key)) {
-        send_response(state, "OK", "Key updated");
-    } else {
-        bad_arguments(state);
+    if (!key) return bad_arguments(state);
+
+    char *current = db_get_public_key(state->db_conn, state->user_id);
+    bool changed = !current || strcmp(current, key) != 0;
+    free(current);
+    if (changed) {
+        if (!db_save_public_key(state->db_conn, state->user_id, key)) {
+            send_response(state, "ERROR", "Key not updated");
+            return;
+        }
+        db_log_event(state->db_conn, "public_key_changed", state->user_id, NULL);
+        id_list_t groups = db_reset_group_keys(state->db_conn, state->user_id);
+        for (size_t i = 0; i < groups.count; i++) notify_group_keys(state, groups.ids[i]);
+        free(groups.ids);
     }
+    send_response(state, "OK", "Key updated");
 }
 
 static void cmd_get_public_key(client_state_t *state, char *args) {
@@ -435,18 +453,19 @@ static void cmd_get_group_keys(client_state_t *state, char *args) {
     int group_id = next_id(&args);
     if (!group_id) return bad_arguments(state);
     if (!require_role(state, group_id, false)) return;
-    send_json(state, "GROUP_KEYS", db_get_group_keys(state->db_conn, group_id));
+    send_json(state, "GROUP_KEYS", db_get_group_keys(state->db_conn, group_id, state->user_id));
 }
 
 static void cmd_add_group_member(client_state_t *state, char *args) {
     int group_id = next_id(&args);
     char *login = next_word(&args);
+    int version = next_id(&args);
     char *sealed_key = next_word(&args);
-    if (!group_id || !login || !sealed_key) return bad_arguments(state);
+    if (!group_id || !login || !version || !sealed_key) return bad_arguments(state);
     if (!require_role(state, group_id, true)) return;
 
     int user_id = db_get_user_id(state->db_conn, login);
-    if (user_id == 0 || !db_add_group_member_with_key(state->db_conn, group_id, user_id, sealed_key)) {
+    if (user_id == 0 || !db_add_group_member_with_key(state->db_conn, group_id, user_id, version, sealed_key)) {
         send_response(state, "ERROR", "Failed to add member");
         return;
     }
@@ -459,6 +478,40 @@ static void cmd_add_group_member(client_state_t *state, char *args) {
     ws_notify(user_id, "NEW_CHAT", "");
 }
 
+/* ROTATE_GROUP_KEY <группа> <версия> <логин> <ключ> [<логин> <ключ> ...] */
+static void cmd_rotate_group_key(client_state_t *state, char *args) {
+    int group_id = next_id(&args);
+    int version = next_id(&args);
+    if (!group_id || !version) return bad_arguments(state);
+    if (!require_role(state, group_id, true)) return;
+
+    sealed_key_t *keys = NULL;
+    size_t count = 0, cap = 0;
+    bool ok = true;
+    char *login;
+    while (ok && (login = next_word(&args))) {
+        if (count == cap) {
+            cap = cap ? cap * 2 : 16;
+            sealed_key_t *grown = realloc(keys, cap * sizeof(*keys));
+            if (!grown) break;
+            keys = grown;
+        }
+        keys[count].user_id = db_get_user_id(state->db_conn, login);
+        keys[count].key = next_word(&args);
+        ok = keys[count].user_id > 0 && keys[count].key;
+        count++;
+    }
+    ok = ok && count > 0 && db_rotate_group_key(state->db_conn, group_id, version, keys, count);
+    free(keys);
+    if (!ok) {
+        send_response(state, "ERROR", "Group key not rotated");
+        return;
+    }
+    logger_write("[GROUP] Admin %d rotated the key of group %d to version %d", state->user_id, group_id, version);
+    send_response(state, "OK", "Group key rotated");
+    notify_group_keys(state, group_id);
+}
+
 static void remove_member(client_state_t *state, int group_id, int user_id) {
     if (!db_remove_group_member(state->db_conn, group_id, user_id)) {
         send_response(state, "ERROR", "Failed to remove member");
@@ -467,6 +520,7 @@ static void remove_member(client_state_t *state, int group_id, int user_id) {
     logger_write("[GROUP] User %d removed user %d from group %d", state->user_id, user_id, group_id);
     send_response(state, "OK", "Member removed");
     ws_notify(user_id, "NEW_CHAT", "");
+    notify_group_keys(state, group_id);
 }
 
 static void cmd_remove_group_member(client_state_t *state, char *args) {
@@ -516,6 +570,7 @@ static const command_t commands[] = {
     {"GET_GROUP_MEMBERS",   cmd_get_group_members,   true},
     {"GET_GROUP_KEYS",      cmd_get_group_keys,      true},
     {"ADD_GROUP_MEMBER",    cmd_add_group_member,    true},
+    {"ROTATE_GROUP_KEY",    cmd_rotate_group_key,    true},
     {"REMOVE_GROUP_MEMBER", cmd_remove_group_member, true},
     {"LEAVE_GROUP",         cmd_leave_group,         true},
 };

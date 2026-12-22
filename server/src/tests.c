@@ -281,13 +281,13 @@ void test_full_database_logic() {
     int group_id = db_create_group(conn, "Test Group", uid_A);
     assert(group_id > 0);
 
-    bool add_member = db_add_group_member_with_key(conn, group_id, uid_B, "encrypted_group_key_for_B");
+    bool add_member = db_add_group_member_with_key(conn, group_id, uid_B, 1, "encrypted_group_key_for_B");
     assert(add_member == true);
 
     int group_msg_id = db_save_group_message(conn, group_id, uid_A, "Welcome to the group", 0);
     assert(group_msg_id > 0);
 
-    char *group_keys = db_get_group_keys(conn, group_id);
+    char *group_keys = db_get_group_keys(conn, group_id, uid_B);
     assert(strstr(group_keys, "encrypted_group_key_for_B") != NULL);
     free(group_keys);
 
@@ -454,6 +454,55 @@ void test_sessions(void) {
     printf("[OK] Sessions\n");
 }
 
+void test_group_key_rotation(void) {
+    test_client_t *alice = client_login("test_user_alice");
+    test_client_t *bob = client_login("test_user_bob");
+    test_client_t *carol = client_login("test_user_carol");
+
+    int group = reply_id(run(alice, "CREATE_GROUP Team"));
+    ASSERT_REPLY(alice, "OK", "ADD_GROUP_MEMBER %d test_user_alice 1 a1", group);
+    ASSERT_REPLY(alice, "OK", "ADD_GROUP_MEMBER %d test_user_bob 1 b1", group);
+    ASSERT_REPLY(alice, "OK", "ADD_GROUP_MEMBER %d test_user_carol 1 c1", group);
+    ASSERT_REPLY(alice, "ERROR", "ADD_GROUP_MEMBER %d test_user_carol 2 c2", group);
+
+    // Каждый видит только собственный ключ
+    const char *keys = run(bob, "GET_GROUP_KEYS %d", group);
+    assert(strstr(keys, "b1") && !strstr(keys, "a1") && !strstr(keys, "c1"));
+
+    // После удаления участника ключ устарел; новый должен достаться всем оставшимся
+    ASSERT_REPLY(alice, "OK", "REMOVE_GROUP_MEMBER %d test_user_carol", group);
+    assert(strstr(run(alice, "GET_GROUP_KEYS %d", group), "\"stale\" : true"));
+    ASSERT_REPLY(bob, "ERROR", "ROTATE_GROUP_KEY %d 2 test_user_alice a2 test_user_bob b2", group);
+    ASSERT_REPLY(alice, "ERROR", "ROTATE_GROUP_KEY %d 2 test_user_alice a2", group);
+    ASSERT_REPLY(alice, "ERROR", "ROTATE_GROUP_KEY %d 2 test_user_alice a2 test_user_alice b2", group);
+    ASSERT_REPLY(alice, "ERROR", "ROTATE_GROUP_KEY %d 2 test_user_alice a2 test_user_carol c2", group);
+    ASSERT_REPLY(alice, "ERROR", "ROTATE_GROUP_KEY %d 3 test_user_alice a2 test_user_bob b2", group);
+    ASSERT_REPLY(alice, "OK", "ROTATE_GROUP_KEY %d 2 test_user_alice a2 test_user_bob b2", group);
+
+    // Старая версия остаётся: ею зашифрованы прежние сообщения
+    keys = run(bob, "GET_GROUP_KEYS %d", group);
+    assert(strstr(keys, "b1") && strstr(keys, "b2") && strstr(keys, "\"stale\" : false"));
+
+    // Новая пара ключей у участника тоже требует смены группового ключа
+    ASSERT_REPLY(bob, "OK", "UPDATE_PUBLIC_KEY pub_test_user_bob");
+    assert(strstr(run(alice, "GET_GROUP_KEYS %d", group), "\"stale\" : false"));
+    ASSERT_REPLY(bob, "OK", "UPDATE_PUBLIC_KEY another");
+    assert(strstr(run(alice, "GET_GROUP_KEYS %d", group), "\"stale\" : true"));
+
+    // Когда уходит единственный администратор, его роль получает другой участник
+    ASSERT_REPLY(alice, "OK", "LEAVE_GROUP %d", group);
+    assert(strstr(run(bob, "GET_GROUP_KEYS %d", group), "\"role\" : \"admin\""));
+    ASSERT_REPLY(bob, "OK", "LEAVE_GROUP %d", group);
+
+    client_close(alice);
+    client_close(bob);
+    client_close(carol);
+    PGconn *conn = db_connect(config.db_conninfo);
+    PQclear(PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'"));
+    db_disconnect(conn);
+    printf("[OK] Group Key Rotation\n");
+}
+
 void test_access_control(void) {
     PGconn *conn = db_connect(config.db_conninfo);
     if (!conn) {
@@ -464,6 +513,7 @@ void test_access_control(void) {
 
     test_registration_rules();
     test_sessions();
+    test_group_key_rotation();
 
     test_client_t *alice = client_login("test_user_alice");
     test_client_t *bob = client_login("test_user_bob");
@@ -473,7 +523,7 @@ void test_access_control(void) {
     int msg = reply_id(run(alice, "SEND test_user_bob secret"));
     int group = reply_id(run(alice, "CREATE_GROUP Team"));
     assert(msg > 0 && group > 0);
-    ASSERT_REPLY(alice, "OK", "ADD_GROUP_MEMBER %d test_user_bob sealed", group);
+    ASSERT_REPLY(alice, "OK", "ADD_GROUP_MEMBER %d test_user_bob 1 sealed", group);
 
     // Без входа доступны только REGISTER, LOGIN и EXIT; команды без аргументов не роняют сервер
     ASSERT_REPLY(guest, "ERROR Not authenticated", "GROUP_HISTORY %d", group);
@@ -488,7 +538,7 @@ void test_access_control(void) {
     ASSERT_REPLY(mallory, "ERROR", "GET_GROUP_KEYS %d", group);
     ASSERT_REPLY(mallory, "SEND_FAILED 7", "SEND_GROUP %d REF 7 spam", group);
     ASSERT_REPLY(mallory, "ERROR", "UPDATE_GROUP %d NAME \"pwned\"", group);
-    ASSERT_REPLY(mallory, "ERROR", "ADD_GROUP_MEMBER %d test_user_mallory sealed", group);
+    ASSERT_REPLY(mallory, "ERROR", "ADD_GROUP_MEMBER %d test_user_mallory 1 sealed", group);
     ASSERT_REPLY(mallory, "ERROR", "REMOVE_GROUP_MEMBER %d test_user_bob", group);
     ASSERT_REPLY(mallory, "ERROR", "REACT %d x", msg);
 

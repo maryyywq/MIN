@@ -16,6 +16,11 @@ typedef struct {
     size_t count;
 } id_list_t;
 
+typedef struct {
+    int user_id;
+    const char *key;
+} sealed_key_t;
+
 PGconn *db_connect(const char *conninfo);
 void db_disconnect(PGconn *conn);
 
@@ -48,6 +53,11 @@ void db_delete_other_sessions(PGconn *conn, int user_id, const char *token);
 
 /* Публичные ключи E2EE */
 bool db_save_public_key(PGconn *conn, int user_id, const char *public_key);
+/*
+ * После смены ключевой пары старые запечатанные ключи групп пользователю бесполезны.
+ * Удаляет их и помечает ключи его групп устаревшими. Возвращает id этих групп.
+ */
+id_list_t db_reset_group_keys(PGconn *conn, int user_id);
 char *db_get_public_key(PGconn *conn, int user_id);
 
 /* Личные чаты */
@@ -67,15 +77,24 @@ bool db_toggle_reaction(PGconn *conn, int message_id, int user_id, const char *e
 /* Группы */
 int db_create_group(PGconn *conn, const char *group_name, int owner_id);
 bool db_add_group_member(PGconn *conn, int group_id, int user_id);
-bool db_add_group_member_with_key(PGconn *conn, int group_id, int user_id, const char *encrypted_key);
+/*
+ * Ключ группы имеет версию. version должна совпадать с текущей (для новой группы — 1),
+ * иначе функция вернёт false и никого не добавит.
+ */
+bool db_add_group_member_with_key(PGconn *conn, int group_id, int user_id, int version, const char *sealed_key);
+/* Вводит следующую версию ключа. keys должен содержать ровно по одному ключу на каждого участника. */
+bool db_rotate_group_key(PGconn *conn, int group_id, int version, const sealed_key_t *keys, size_t count);
+/* Помечает ключ группы устаревшим; роль ушедшего последнего администратора получает другой участник. */
 bool db_remove_group_member(PGconn *conn, int group_id, int user_id);
+id_list_t db_get_group_member_ids(PGconn *conn, int group_id);
 char *db_get_group_members(PGconn *conn, int group_id);
 char *db_get_user_role_in_group(PGconn *conn, int group_id, int user_id);
 bool db_update_group_info(PGconn *conn, int group_id, const char *name, const char *avatar);
 int db_save_group_message(PGconn *conn, int group_id, int sender_id, const char *content, int reply_to_id);
 /* {"group_id": <id>, "messages": [...]}, новые сообщения первыми */
 char *db_get_group_history(PGconn *conn, int group_id, int limit);
-char *db_get_group_keys(PGconn *conn, int group_id);
+/* {"group_id", "version", "stale", "role", "keys": {"<версия>": "<ключ>"}} — только ключи самого user_id */
+char *db_get_group_keys(PGconn *conn, int group_id, int user_id);
 
 /* Личные и групповые чаты пользователя вместе с последним сообщением */
 char *db_get_chats(PGconn *conn, int user_id);

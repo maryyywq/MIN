@@ -72,7 +72,9 @@ CREATE TABLE group_chats (
     owner_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, -- Creator/Admin
     created_at  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     description TEXT,
-    avatar_url  TEXT                                                     -- Path to group avatar
+    avatar_url  TEXT,                                                    -- Path to group avatar
+    key_version INTEGER NOT NULL DEFAULT 0,                              -- Current E2EE key version, 0 = no key yet
+    key_stale   BOOLEAN NOT NULL DEFAULT FALSE                           -- Members changed: an admin must rotate the key
 );
 
 COMMENT ON TABLE group_chats IS 'Multi-user chat rooms';
@@ -155,10 +157,11 @@ CREATE TABLE group_keys (
     group_id      INTEGER NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE,
     user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     encrypted_key TEXT NOT NULL, -- Base64 encoded symmetric group key, sealed for this specific user
-    PRIMARY KEY (group_id, user_id)
+    key_version   INTEGER NOT NULL, -- Old versions are kept so that members can still read old messages
+    PRIMARY KEY (group_id, user_id, key_version)
 );
 
-COMMENT ON TABLE group_keys IS 'Stores the group symmetric key uniquely encrypted for each group member';
+COMMENT ON TABLE group_keys IS 'Stores every version of the group symmetric key, encrypted for each member';
 
 
 -- 8. AUDIT LOG
