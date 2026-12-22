@@ -257,16 +257,16 @@ int db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const
     " FROM reactions r WHERE r.message_id = m.id) AS reactions "
 
 char *db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit) {
-    int_text_t chat, lim;
-    int chat_id = db_create_private_chat_if_not_exists(conn, user1_id, user2_id);
-    const char *params[] = {int_text(&chat, chat_id), int_text(&lim, limit)};
+    int_text_t a, b, lim;
+    const char *params[] = {int_text(&a, user1_id), int_text(&b, user2_id), int_text(&lim, limit)};
     return fetch_text(conn, __func__,
         "SELECT " ONE_LINE_JSON("json_agg(t)") " FROM ("
         "  SELECT m.id, m.sender_id, m.content, m.sent_at, m.edited_at, m.deleted, m.reply_to_id, "
         REACTIONS_JSON
-        "  FROM messages m WHERE m.chat_type = 'private' AND m.chat_id = $1"
-        "  ORDER BY m.sent_at DESC LIMIT $2"
-        ") t", 2, params, "[]");
+        "  FROM messages m WHERE m.chat_type = 'private' AND m.chat_id = ("
+        "    SELECT id FROM private_chats WHERE user1_id = LEAST($1::int, $2::int) AND user2_id = GREATEST($1::int, $2::int))"
+        "  ORDER BY m.sent_at DESC LIMIT $3"
+        ") t", 3, params, "[]");
 }
 
 /* ---------- Действия с сообщениями ---------- */

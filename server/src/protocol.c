@@ -249,7 +249,6 @@ static void cmd_send(client_state_t *state, char *args) {
 
 static void cmd_history(client_state_t *state, char *args) {
     int other_id = db_get_user_id(state->db_conn, next_word(&args));
-    if (other_id > 0 && other_id != state->user_id) notify_user_if_online(other_id, "NEW_CHAT", "");
     send_json(state, "HISTORY", db_get_private_history(state->db_conn, state->user_id, other_id, HISTORY_LIMIT));
 }
 
