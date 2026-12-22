@@ -24,6 +24,9 @@ ALTER TABLE group_keys ALTER COLUMN key_version DROP DEFAULT;
 ALTER TABLE group_keys DROP CONSTRAINT group_keys_pkey, ADD PRIMARY KEY (group_id, user_id, key_version);
 UPDATE group_chats SET key_version = 1, key_stale = TRUE;
 
+DROP INDEX idx_private_chats_users;
+CREATE INDEX idx_private_chats_user2 ON private_chats(user2_id);
+
 ALTER TABLE audit_log DROP COLUMN ip_address;
 
 COMMIT;

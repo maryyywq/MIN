@@ -60,8 +60,8 @@ CREATE TABLE private_chats (
 
 COMMENT ON TABLE private_chats IS 'Direct messaging rooms between two users';
 
--- Index for fast lookup when loading a user's chat list
-CREATE INDEX idx_private_chats_users ON private_chats(user1_id, user2_id);
+-- The UNIQUE constraint already covers lookups by user1_id; this one covers user2_id.
+CREATE INDEX idx_private_chats_user2 ON private_chats(user2_id);
 
 
 -- 3. GROUP CHATS
