@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "config.h"
+#include "db.h"
 #include "logger.h"
 #include "server.h"
 #include "thread_pool.h"
@@ -40,6 +41,14 @@ int main(int argc, char *argv[]) {
     logger_init(config.log_file);
     logger_write("=== Messenger Server Starting (TCP %d, WSS %d, %d threads) ===",
                  config.port, config.ws_port, config.thread_pool_size);
+
+    PGconn *db = db_connect(config.db_conninfo);
+    if (!db) {
+        fprintf(stderr, "Failed to connect to the database, see %s\n", config.log_file);
+        return EXIT_FAILURE;
+    }
+    db_reset_presence(db);
+    db_disconnect(db);
 
     int server_fd = server_init(config.tcp_address, config.port, config.max_clients);
     if (server_fd < 0 || !thread_pool_init(config.thread_pool_size, config.max_clients, handle_client)) {

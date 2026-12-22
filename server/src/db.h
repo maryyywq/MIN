@@ -29,7 +29,10 @@ char *db_get_profile(PGconn *conn, int user_id);
 /* NULL в display_name или avatar_url оставляет прежнее значение. */
 bool db_update_profile(PGconn *conn, int user_id, const char *display_name, const char *avatar_url);
 
+/* При выходе из сети запоминает время в last_seen. */
 void db_set_online(PGconn *conn, int user_id, bool online);
+/* После аварийной остановки пользователи остаются "online": сбрасываем при запуске. */
+void db_reset_presence(PGconn *conn);
 
 /* Публичные ключи E2EE */
 bool db_save_public_key(PGconn *conn, int user_id, const char *public_key);

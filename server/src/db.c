@@ -197,7 +197,13 @@ bool db_update_profile(PGconn *conn, int user_id, const char *display_name, cons
 void db_set_online(PGconn *conn, int user_id, bool online) {
     int_text_t uid;
     const char *params[] = {int_text(&uid, user_id), online ? "online" : "offline"};
-    run_command(conn, __func__, "UPDATE users SET status = $2 WHERE id = $1", 2, params);
+    run_command(conn, __func__, 
+        "UPDATE users SET status = $2, last_seen = CASE WHEN $2 = 'offline' THEN NOW() ELSE last_seen END "
+        "WHERE id = $1", 2, params);
+}
+
+void db_reset_presence(PGconn *conn) {
+    run_simple(conn, "UPDATE users SET status = 'offline', last_seen = NOW() WHERE status = 'online'");
 }
 
 /* ---------- Публичные ключи ---------- */
