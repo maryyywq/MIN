@@ -1,47 +1,44 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { translations, type Language } from './index';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { languages, type Language, type TranslationKey } from './index';
 
-type LanguageContextType = {
+export type Translate = (key: TranslationKey, params?: Record<string, string>) => string;
+
+interface LanguageContextValue {
   language: Language;
-  setLanguage: (lang: Language) => void;
-  t: (key: string) => string;
-};
+  /** Locale for dates and times. */
+  locale: string;
+  setLanguage: (language: Language) => void;
+  t: Translate;
+}
 
-const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
+const STORAGE_KEY = 'language';
+const LanguageContext = createContext<LanguageContextValue | null>(null);
+
+function initialLanguage(): Language {
+  const candidates = [localStorage.getItem(STORAGE_KEY), navigator.language.split('-')[0]];
+  return candidates.find((code): code is Language => !!code && code in languages) ?? 'en';
+}
 
 export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [language, setLanguage] = useState<Language>('en');
+  const [language, setLanguageState] = useState(initialLanguage);
+  const { translation, locale } = languages[language];
 
-  useEffect(() => {
-    const saved = localStorage.getItem('language') as Language;
-    if (saved && Object.keys(translations).includes(saved)) {
-      setLanguage(saved);
-    }
+  useEffect(() => { document.documentElement.lang = language; }, [language]);
+
+  const setLanguage = useCallback((next: Language) => {
+    localStorage.setItem(STORAGE_KEY, next);
+    setLanguageState(next);
   }, []);
 
-  const handleSetLanguage = (lang: Language) => {
-    setLanguage(lang);
-    localStorage.setItem('language', lang);
-  };
+  const t = useCallback<Translate>((key, params = {}) => {
+    const [section, name] = key.split('.');
+    const group = translation[section as keyof typeof translation] as string | Record<string, string>;
+    const text = typeof group === 'string' ? group : group[name];
+    return text.replace(/\{(\w+)\}/g, (match, param: string) => params[param] ?? match);
+  }, [translation]);
 
-  const t = (path: string): string => {
-    const keys = path.split('.');
-    let result: any = translations[language];
-    for (const key of keys) {
-      if (result && typeof result === 'object') {
-        result = result[key];
-      } else {
-        return path;
-      }
-    }
-    return typeof result === 'string' ? result : path;
-  };
-
-  return (
-    <LanguageContext.Provider value={{ language, setLanguage: handleSetLanguage, t }}>
-      {children}
-    </LanguageContext.Provider>
-  );
+  const value = useMemo(() => ({ language, locale, setLanguage, t }), [language, locale, setLanguage, t]);
+  return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
 };
 
 export const useLanguage = () => {
