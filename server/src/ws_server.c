@@ -113,7 +113,7 @@ struct lws* get_wsi_by_user_id(int user_id) {
 /*
  * Конфигурация для встроенного HTTP-сервера (раздача статических файлов).
  * Используется только для публикации аватаров из директории "uploads".
- * При HTTP-запросе к /uploads/* файл ищется в ./uploads и отдаётся клиенту.
+ * При HTTP-запросе к /uploads/<файл> файл ищется в ./uploads и отдаётся клиенту.
  */
 static const struct lws_http_mount mount = {
     .mount_next = NULL,                 // следующий mount (нет)
@@ -273,9 +273,7 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason,
                 // Если пользователь был авторизован — удаляем из активного списка и обновляем статус в БД
                 if (state->user_id != 0) {
                     remove_active_user(state->user_id);
-                    char q[128]; 
-                    snprintf(q, 128, "UPDATE users SET status = 'offline' WHERE id = %d", state->user_id);
-                    if (state->db_conn) PQexec(state->db_conn, q);
+                    if (state->db_conn) db_set_online(state->db_conn, state->user_id, false);
                 }
                 
                 // Закрываем соединение с базой данных

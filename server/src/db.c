@@ -194,6 +194,12 @@ bool db_update_profile(PGconn *conn, int user_id, const char *display_name, cons
         "avatar_url = COALESCE($2, avatar_url) WHERE id = $3", 3, params) == 1;
 }
 
+void db_set_online(PGconn *conn, int user_id, bool online) {
+    int_text_t uid;
+    const char *params[] = {int_text(&uid, user_id), online ? "online" : "offline"};
+    run_command(conn, __func__, "UPDATE users SET status = $2 WHERE id = $1", 2, params);
+}
+
 /* ---------- Публичные ключи ---------- */
 
 bool db_save_public_key(PGconn *conn, int user_id, const char *public_key) {
@@ -263,6 +269,25 @@ char *db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit
 
 /* ---------- Действия с сообщениями ---------- */
 
+id_list_t db_get_message_audience(PGconn *conn, int message_id, int exclude_user_id) {
+    int_text_t mid, uid;
+    const char *params[] = {int_text(&mid, message_id), int_text(&uid, exclude_user_id)};
+    PGresult *res = run_query(conn, __func__,
+        "SELECT u.id FROM messages m JOIN users u ON u.id != $2 WHERE m.id = $1 AND ("
+        "  (m.chat_type = 'private' AND EXISTS (SELECT 1 FROM private_chats pc"
+        "     WHERE pc.id = m.chat_id AND u.id IN (pc.user1_id, pc.user2_id)))"
+        "  OR (m.chat_type = 'group' AND EXISTS (SELECT 1 FROM group_members gm"
+        "     WHERE gm.group_id = m.chat_id AND gm.user_id = u.id)))", 2, params);
+    id_list_t list = {0};
+    int rows = PQntuples(res);
+    if (rows > 0 && (list.ids = malloc(rows * sizeof(int)))) {
+        list.count = rows;
+        for (int i = 0; i < rows; i++) list.ids[i] = atoi(PQgetvalue(res, i, 0));
+    }
+    PQclear(res);
+    return list;
+}
+
 bool db_edit_message(PGconn *conn, int message_id, int sender_id, const char *new_content) {
     int_text_t mid, sid;
     const char *params[] = {int_text(&mid, message_id), int_text(&sid, sender_id), new_content};
@@ -327,7 +352,11 @@ char *db_get_group_members(PGconn *conn, int group_id) {
     int_text_t gid;
     const char *params[] = {int_text(&gid, group_id)};
     return fetch_text(conn, __func__,
-        "SELECT " ONE_LINE_JSON("json_agg(user_id)") " FROM group_members WHERE group_id = $1", 1, params, "[]");
+        "SELECT " ONE_LINE_JSON("json_agg(t)") " FROM ("
+        "  SELECT u.id, u.username, u.display_name, u.avatar_url, gm.role"
+        "  FROM group_members gm JOIN users u ON gm.user_id = u.id"
+        "  WHERE gm.group_id = $1 ORDER BY gm.joined_at"
+        ") t", 1, params, "[]");
 }
 
 char *db_get_user_role_in_group(PGconn *conn, int group_id, int user_id) {

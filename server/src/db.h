@@ -11,6 +11,11 @@
  *  - функции, возвращающие int, дают 0, если запись не найдена или произошла ошибка.
  */
 
+typedef struct {
+    int *ids;       /* освобождает вызывающий */
+    size_t count;
+} id_list_t;
+
 PGconn *db_connect(const char *conninfo);
 void db_disconnect(PGconn *conn);
 
@@ -24,6 +29,8 @@ char *db_get_profile(PGconn *conn, int user_id);
 /* NULL в display_name или avatar_url оставляет прежнее значение. */
 bool db_update_profile(PGconn *conn, int user_id, const char *display_name, const char *avatar_url);
 
+void db_set_online(PGconn *conn, int user_id, bool online);
+
 /* Публичные ключи E2EE */
 bool db_save_public_key(PGconn *conn, int user_id, const char *public_key);
 char *db_get_public_key(PGconn *conn, int user_id);
@@ -34,6 +41,8 @@ int db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const
 char *db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit);
 
 /* Действия с сообщениями */
+/* Участники чата, которому принадлежит сообщение, кроме exclude_user_id */
+id_list_t db_get_message_audience(PGconn *conn, int message_id, int exclude_user_id);
 bool db_edit_message(PGconn *conn, int message_id, int sender_id, const char *new_content);
 bool db_delete_message_any(PGconn *conn, int message_id);
 bool db_toggle_reaction(PGconn *conn, int message_id, int user_id, const char *emoji);
