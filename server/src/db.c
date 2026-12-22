@@ -307,7 +307,7 @@ bool db_edit_message(PGconn *conn, int message_id, int sender_id, const char *ne
     const char *params[] = {int_text(&mid, message_id), int_text(&sid, sender_id), new_content};
     return run_command(conn, __func__,
         "UPDATE messages SET content = $3, edited_at = NOW() "
-        "WHERE id = $1 AND sender_id = $2 AND deleted = FALSE", 3, params) >= 0;
+        "WHERE id = $1 AND sender_id = $2 AND deleted = FALSE", 3, params) == 1;
 }
 
 /* Строка остаётся ради ответов на сообщение, но содержимое стирается. */
@@ -362,7 +362,7 @@ bool db_remove_group_member(PGconn *conn, int group_id, int user_id) {
     int_text_t gid, uid;
     const char *params[] = {int_text(&gid, group_id), int_text(&uid, user_id)};
     return run_command(conn, __func__,
-        "DELETE FROM group_members WHERE group_id = $1 AND user_id = $2", 2, params) >= 0;
+        "DELETE FROM group_members WHERE group_id = $1 AND user_id = $2", 2, params) == 1;
 }
 
 char *db_get_group_members(PGconn *conn, int group_id) {

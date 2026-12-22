@@ -416,6 +416,12 @@ void test_access_control(void) {
     ASSERT_REPLY(bob, "ERROR", "UPDATE_GROUP %d NAME \"mine\"", group);
     ASSERT_REPLY(bob, "OK", "REACT %d x", msg);
 
+    // Неудача не выдаётся за успех
+    ASSERT_REPLY(mallory, "ERROR", "EDIT_MESSAGE %d hacked", msg);
+    ASSERT_REPLY(alice, "ERROR", "SEND test_user_nobody hi");
+    ASSERT_REPLY(alice, "ERROR", "SEND test_user_alice hi");
+    ASSERT_REPLY(mallory, "ERROR", "LEAVE_GROUP %d", group);
+
     // Удалить сообщение может только автор, и содержимое после этого не отдаётся
     ASSERT_REPLY(mallory, "ERROR", "DELETE_MESSAGE %d", msg);
     ASSERT_REPLY(bob, "ERROR", "DELETE_MESSAGE %d", msg);

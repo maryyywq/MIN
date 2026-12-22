@@ -232,7 +232,12 @@ static void cmd_get_chats(client_state_t *state, char *args) {
 
 static void cmd_send(client_state_t *state, char *args) {
     int recipient_id = db_get_user_id(state->db_conn, next_word(&args));
+    if (recipient_id == 0 || recipient_id == state->user_id) {
+        send_response(state, "ERROR", "Unknown recipient");
+        return;
+    }
     int reply_id = take_reply_id(&args);
+    if (!*args) return bad_arguments(state);
     int message_id = db_save_private_message(state->db_conn, state->user_id, recipient_id, args, reply_id);
     if (message_id == 0) {
         send_response(state, "ERROR", "Message not sent");
@@ -330,6 +335,7 @@ static void cmd_send_group(client_state_t *state, char *args) {
     if (!group_id) return bad_arguments(state);
     if (!require_role(state, group_id, false)) return;
     int reply_id = take_reply_id(&args);
+    if (!*args) return bad_arguments(state);
     int message_id = db_save_group_message(state->db_conn, group_id, state->user_id, args, reply_id);
     if (message_id == 0) {
         send_response(state, "ERROR", "Message not sent");
