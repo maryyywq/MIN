@@ -1,29 +1,27 @@
-// test.c — комплексный набор юнит-тестов для всех модулей сервера:
-// конфигурация, base64, логгер, сеть, пул потоков, парсер протокола, бизнес-логика БД.
-// Запускается отдельно, не требует основного сервера.
+// Тесты сервера. Проверки с базой данных пропускаются, если к ней нельзя подключиться.
 
-#include <stdio.h>      
-#include <stdlib.h>     
-#include <string.h>     
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <assert.h>
 #include <sodium.h>
-#include <stdarg.h>     
-#include <unistd.h>    
-#include <stdbool.h>    
+#include <stdarg.h>
+#include <unistd.h>
+#include <stdbool.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 
 #include "avatar.h"
-#include "config.h"     // server_config_t, config_load
-#include "logger.h"     // logger_init, logger_write, logger_close
-#include "server.h"     // server_init, server_run (не используется в тесте), server_running
-#include "thread_pool.h"// thread_pool_init, thread_pool_add_task, thread_pool_destroy
-#include "protocol.h"   // client_state_t, process_command
-#include "db.h"         // все функции работы с БД
+#include "config.h"
+#include "logger.h"
+#include "server.h"
+#include "thread_pool.h"
+#include "protocol.h"
+#include "db.h"
 
-// Глобальные переменные, которые в реальном main.c определяются, но здесь нужны для линковки
-atomic_bool server_running = true;   // флаг работы сервера (для теста не важен)
-server_config_t config;                // экземпляр конфигурации (заполняется тестами)
+// В сервере эти переменные определяет main.c
+atomic_bool server_running = true;
+server_config_t config;
 
 // ========== 1. ТЕСТЫ КОНФИГУРАЦИИ ==========
 
@@ -33,8 +31,8 @@ server_config_t config;                // экземпляр конфигура�
  */
 void test_config_parser() {
     const char *filename = "test_config_valid.conf";
-    FILE *f = fopen(filename, "w");    // открываем на запись
-    assert(f != NULL);                 // если не открылся — тест провален
+    FILE *f = fopen(filename, "w");
+    assert(f != NULL);
     
     // Пишем содержимое файла конфигурации
     fprintf(f, "# Mock config\n");
@@ -45,7 +43,7 @@ void test_config_parser() {
     fclose(f);
 
     server_config_t cfg;
-    bool result = config_load(filename, &cfg);   // загружаем
+    bool result = config_load(filename, &cfg);
 
     // Проверки
     assert(result == true);
@@ -54,7 +52,7 @@ void test_config_parser() {
     assert(cfg.thread_pool_size == 15);
     assert(strcmp(cfg.db_conninfo, "dbname=test user=admin") == 0);
 
-    unlink(filename);   // удаляем временный файл
+    unlink(filename);
     printf("[OK] Config Parser (Valid File)\n");
 }
 
@@ -65,13 +63,13 @@ void test_config_defaults() {
     const char *filename = "test_config_empty.conf";
     FILE *f = fopen(filename, "w");
     assert(f != NULL);
-    fclose(f);          // файл существует, но пустой
+    fclose(f);
 
     server_config_t cfg;
     bool result = config_load(filename, &cfg);
 
     assert(result == true);
-    assert(cfg.port == 8080);        // значения по умолчанию
+    assert(cfg.port == 8080);
     assert(cfg.ws_port == 8081);
 
     unlink(filename);
@@ -87,7 +85,15 @@ void test_config_missing() {
     // Файл не существует, будет выведен perror, но тест продолжает работу
     bool result = config_load("non_existent_file_xyz.conf", &cfg);
     assert(result == false);
-    printf("[OK] Config Parser (Missing File Handling)\n");
+
+    const char *filename = "test_config_invalid.conf";
+    FILE *f = fopen(filename, "w");
+    assert(f != NULL);
+    fprintf(f, "port = abc\n");
+    fclose(f);
+    assert(!config_load(filename, &cfg));
+    unlink(filename);
+    printf("[OK] Config Parser (Missing and Invalid Files)\n");
 }
 
 // ========== 2. АВАТАРЫ ==========
@@ -117,9 +123,9 @@ void test_avatar() {
 void test_logger() {
     const char *log_name = "test_output.log";
     
-    logger_init(log_name);                // создаём/открываем файл
-    logger_write("Test message code: %d", 200); // пишем
-    logger_close();                       // закрываем
+    logger_init(log_name);
+    logger_write("Test message code: %d", 200);
+    logger_close();
 
     FILE *f = fopen(log_name, "r");
     assert(f != NULL);
@@ -132,7 +138,7 @@ void test_logger() {
     assert(strstr(buffer, "Test message code: 200") != NULL);
     
     fclose(f);
-    unlink(log_name);    // удаляем временный файл
+    unlink(log_name);
     printf("[OK] File Logger\n");
 }
 
@@ -142,10 +148,10 @@ void test_logger() {
  * Тест инициализации TCP-серверного сокета: создание, привязка, прослушивание.
  */
 void test_server_init() {
-    int port = 45678;                     // любой свободный порт
+    int port = 45678;
     int fd = server_init("127.0.0.1", port, 10);
     assert(fd > 0);
-    close(fd);                           // закрываем
+    close(fd);
     printf("[OK] TCP Socket Initialization\n");
 }
 
@@ -154,7 +160,7 @@ void test_server_init() {
  * завершение. Проверяет, что пул не падает при ошибочных fd.
  */
 void test_thread_pool() {
-    assert(thread_pool_init(2, 10, handle_client));             // 2 потока, очередь на 10 задач
+    assert(thread_pool_init(2, 10, handle_client));
     
     // Передаём заведомо невалидные файловые дескрипторы
     // Рабочие потоки должны обработать их без краха (close и завершение)
@@ -174,8 +180,8 @@ void test_thread_pool() {
 void test_protocol_parser() {
     client_state_t state;
     memset(&state, 0, sizeof(client_state_t));
-    state.fd = -1;               // нет реального сокета
-    state.db_conn = NULL;        // нет БД — тест не требует реальных операций
+    state.fd = -1;
+    state.db_conn = NULL;
 
     // Команда LOGIN без аргументов
     char cmd1[] = "LOGIN ";
@@ -209,7 +215,7 @@ void test_full_database_logic() {
     // Пытаемся загрузить конфигурацию из стандартного файла
     if (!config_load("config.conf", &config)) {
         // Если файл отсутствует, используем тестовую строку подключения
-        strcpy(config.db_conninfo, "dbname=postgres user=victor password=123 host=localhost");
+        strcpy(config.db_conninfo, "dbname=postgres user=postgres host=localhost");
     }
 
     PGconn *conn = db_connect(config.db_conninfo);
@@ -275,7 +281,7 @@ void test_full_database_logic() {
     free(hist_with_reaction);
 
     bool react2 = db_toggle_reaction(conn, msg_id_2, uid_A, "EMOJI_TEST");
-    assert(react2 == true);    // повторное нажатие — удаление реакции
+    assert(react2 == true);
 
     // --- Групповые чаты ---
     int group_id = db_create_group(conn, "Test Group", uid_A);
