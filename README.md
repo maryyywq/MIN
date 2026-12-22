@@ -1,216 +1,181 @@
 # MIN Messenger
 
-README is available in different languages:
-* [en](https://github.com/maryyywq/MIN/blob/main/README.md)
-* [ru](https://github.com/maryyywq/MIN/blob/main/README.ru.md)
+English | [Русский](README.ru.md)
 
-**MIN** is a fast, privacy-first, zero-knowledge messenger.  
-It uses a custom multi-threaded C backend and a React frontend, communicating via a custom WebSocket protocol.  
-All messages and files are protected with end-to-end encryption (E2EE).
+**MIN** is an end-to-end encrypted messenger: a multi-threaded server in C, a React client, and a custom text protocol over secure WebSockets between them.
+
+![A private chat](docs/chat-light.png)
+
+<details>
+<summary>A group chat, dark theme</summary>
+
+![A group chat](docs/group-dark.png)
+
+</details>
 
 ## Key Features
 
-- **Zero-Knowledge Architecture:** the server acts only as a router and sees encrypted Base64 data only. Private keys never leave the client.
-- **End-to-End Encryption:** powered by `libsodium`. Supports asymmetric encryption for direct messages and sealed symmetric encryption for group chats.
-- **Encrypted File Sharing:** share images and documents up to 25 MB without exposing their content to the server.
-- **Optimistic UI:** fast emoji reactions, message editing, and deletion without waiting for server round-trips.
-- **Modern Frontend:** built with React, Tailwind CSS, and Framer Motion. Includes dark/light modes and smooth animations.
-- **Internationalization:** available in English, Russian, Belarusian, Kazakh, and French.
+- **End-to-end encryption** of messages and files with `libsodium`. The server stores only ciphertext.
+- **Protection from key substitution:** the client remembers the keys of contacts, stops sending when a key changes, and shows a safety number to compare.
+- **Group keys that rotate** when a member leaves, is removed or changes their key.
+- **Several devices:** a recovery key moves the account's key to another browser.
+- **Encrypted files and images** up to 10 MB.
+- **Replies, reactions, editing and deletion** that appear at once, and automatic reconnection.
+- **Light and dark themes**, and five languages: English, Russian, Belarusian, Kazakh and French.
 
 ## Tech Stack
 
-### Backend
-- **Language:** C (POSIX threads)
-- **Networking:** `libwebsockets` (WSS), custom text-based protocol
-- **Cryptography:** `libsodium` (Argon2/Bcrypt for password hashing)
-- **Database:** PostgreSQL (`libpq` with parameterized queries)
+| | |
+| :--- | :--- |
+| **Server** | C, POSIX threads, `libwebsockets`, `libpq`, `libsodium` (session tokens, Base64), bcrypt through `crypt_r` (passwords) |
+| **Database** | PostgreSQL, parameterized queries only |
+| **Client** | React, TypeScript, Vite, Tailwind CSS, Framer Motion, `libsodium-wrappers` |
+| **Checks** | C test suite, Vitest, ESLint, strict TypeScript |
 
-### Frontend
-- **Framework:** React + TypeScript + Vite
-- **Styling:** Tailwind CSS + UI components
-- **Cryptography:** `libsodium-wrappers` (X25519, XSalsa20Poly1305)
+## How It Works
 
-## How Encryption Works
+```mermaid
+flowchart LR
+    A[React client A] <-->|WSS: commands and ciphertext| S
+    B[React client B] <-->|WSS| S
+    T[TCP client, localhost only] <--> S
+    S[C server] <--> P[(PostgreSQL)]
+```
 
-MIN is designed so that no one, not even the database administrator, can read messages or view files.
+The server has two front ends that share one table of commands (`server/src/protocol.c`). One thread serves all WebSocket clients; a thread pool serves plain TCP clients. TCP has no TLS, so by default it listens on the loopback interface only.
 
-### 1. Direct Messages (P2P Asymmetric)
-When a user registers, their browser generates a public/private key pair.  
-The public key is sent to the server.
+## Encryption
 
-When User A sends a message to User B, the client fetches User B’s public key, encrypts the message locally using authenticated encryption (`crypto_box`), and sends only the ciphertext.  
-Only User B’s private key can decrypt it.
+### Private messages
+The browser generates an X25519 key pair at registration and sends only the public key to the server. Messages are encrypted with `crypto_box`. It derives the same shared key on both sides, so the sender can read their own messages too.
 
-### 2. Group Chats (Sealed Symmetric)
-Asymmetric encryption is too slow for large groups. When a group is created, the creator generates a random symmetric key.
+### Groups
+Messages are encrypted with one symmetric key per group (`crypto_secretbox`). An admin seals that key for each member with the member's public key (`crypto_box_seal`). Keys have versions: when the set of members or their keys changes, the server marks the key as stale, and the client of an admin creates the next version. Old versions are kept to read old messages.
 
-For every invited member, the admin encrypts the group key using that member’s public key and stores it in the database (`group_keys` table).
-
-Members download their sealed key, unseal it with their private key, and use the shared symmetric key to read and write group messages.
-
-### 3. Encrypted File Sharing
-Files are encrypted symmetrically in the browser. The resulting ciphertext is sent to the server.
-
-The symmetric key and nonce needed to decrypt the file are packed into a metadata string, for example:
+### Files
+Each file gets its own random key. The name, type, size and key of the file are encrypted as an ordinary message:
 
 ```text
-[E2E_META:name|mime|size|nonce|key]
+[E2E_META:<encrypted metadata>]<encrypted file>
 ```
 
-This metadata is then encrypted using the standard direct-message or group E2E method.
-The server sees only random noise.
+### Key storage
+The private key is kept in IndexedDB, encrypted with a non-extractable WebCrypto key. If an account is opened on a device without its key, the client asks for the recovery key and never replaces the account's key silently.
 
-## Custom Protocol Commands
-
-The client and server communicate via a custom newline-terminated (\n) text protocol over Secure WebSockets (WSS). Below is the complete API reference of all supported commands:
-
-### Authentication & Profile
-| Command | Arguments | Description |
-| :--- | :--- | :--- |
-| `REGISTER` | `<username> <password> <pub_key>` | Registers a new user and stores their E2E public key. |
-| `LOGIN` | `<username> <password>` | Authenticates the user and initiates a session. |
-| `UPDATE_PROFILE` | `[DISPLAY_NAME "name"] [AVATAR "b64"]` | Updates the current user's display name and/or avatar. |
-| `GET_PROFILE` | *(none)* | Retrieves the current user's profile information. |
-| `EXIT` | *(none)* | Closes the WebSocket connection. |
-
-### Private Messaging
-| Command | Arguments | Description |
-| :--- | :--- | :--- |
-| `SEND` | `<recipient> [REPLY_TO id] <msg>` | Sends a private E2E encrypted message to a user. |
-| `HISTORY` | `<username>` | Retrieves the message history for a private chat. |
-
-### Group Chats
-| Command | Arguments | Description |
-| :--- | :--- | :--- |
-| `CREATE_GROUP` | `<group_name>` | Creates a new group and makes the creator an admin. |
-| `UPDATE_GROUP` | `<group_id> [NAME "name"] [AVATAR "b64"]` | Updates the group's name or avatar. |
-| `SEND_GROUP` | `<group_id> [REPLY_TO id] <msg>` | Sends a group E2E encrypted message. |
-| `GROUP_HISTORY` | `<group_id>` | Retrieves the message history for a group chat. |
-| `ADD_GROUP_MEMBER`| `<group_id> <username> <sealed_key>` | Invites a user and shares the E2E encrypted group key. |
-| `REMOVE_GROUP_MEMBER` | `<group_id> <username>` | Removes a specific user from the group. |
-| `LEAVE_GROUP` | `<group_id>` | The current user leaves the group. |
-| `GET_GROUP_MEMBERS` | `<group_id>` | Retrieves the list of members in a group. |
-
-### Message Actions & Data Retrieval
-| Command | Arguments | Description |
-| :--- | :--- | :--- |
-| `EDIT_MESSAGE` | `<msg_id> <new_content>` | Edits an existing message (validates sender). |
-| `DELETE_MESSAGE` | `<msg_id>` | Soft-deletes a message for all users in the chat. |
-| `REACT` | `<msg_id> <emoji>` | Toggles an emoji reaction (adds if missing, removes if exists). |
-| `GET_CHATS` | *(none)* | Retrieves the unified list of private and group chats. |
-| `SEARCH_USERS` | `<query>` | Searches for users by username or display name. |
-
-### E2EE Key Management
-| Command | Arguments | Description |
-| :--- | :--- | :--- |
-| `UPDATE_PUBLIC_KEY` | `<pub_key>` | Updates the user's asymmetric E2E public key. |
-| `GET_PUBLIC_KEY` | `<username>` | Retrieves the E2E public key of a specific user. |
-| `GET_GROUP_KEYS` | `<group_id>` | Retrieves all sealed symmetric keys for members of a group. |
+### What this does not protect from
+- **Metadata.** The server sees who writes to whom and when, message sizes, reactions, usernames, group names and avatars. Avatars are available to anyone who knows the URL.
+- **The first contact.** The first key received for a contact is trusted. Compare safety numbers to rule out substitution.
+- **A stolen private key.** There is no forward secrecy as in Signal: whoever gets the key can read past messages.
+- **A malicious web page.** The server that hosts the client could serve changed code.
+- **New group members** receive the current group key, so they can read messages sent since its last rotation.
 
 ## Getting Started
-Prerequisites
 
-You need a Linux environment (or WSL) with the following installed:
+You need Linux or WSL with gcc, make, PostgreSQL, `libwebsockets-dev`, `libsodium-dev`, `libpq-dev` and Node.js 20.19+.
 
-- gcc
-- make
-- PostgreSQL
-- libwebsockets-dev
-- libsodium-dev
-- libpq-dev
-- Node.js v18+
+### 1. Database
 
-### 1. Database Setup
+> `script.sql` deletes existing tables. To update a database created before sessions were added, run `server/sql/migrations/001_sessions_and_key_versions.sql` instead.
 
-Log into PostgreSQL and create the database:
-
-```
-sudo -u postgres psql
-CREATE DATABASE messenger;
-CREATE USER admin WITH ENCRYPTED PASSWORD '123';
-GRANT ALL PRIVILEGES ON DATABASE messenger TO admin;
-\q
+```bash
+sudo -u postgres psql -c "CREATE USER admin WITH PASSWORD '123'"
+sudo -u postgres psql -c "CREATE DATABASE messenger OWNER admin"
+psql -h localhost -U admin -d messenger -f server/sql/script.sql
 ```
 
-Import the schema:
+### 2. Server
 
-```
-psql -U admin -d messenger -f script.sql
-```
-
-### 2. Backend Setup
-
-Navigate to the server directory and generate a self-signed SSL certificate for the WSS connection:
-
-```
+```bash
+cd server
 openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 365 -nodes -subj "/CN=localhost"
-```
-
-Configure config.conf in the server directory:
-```
-port = 8080
-ws_port = 8081
-thread_pool_size = 10
-max_clients = 100
-db_conninfo = dbname=postgres user=admin password=123 host=localhost
-log_file = server.log
-```
-
-Build and run the server:
-```
+cp example.conf config.conf
 make
 ./server
 ```
 
-### 3. Frontend Setup
+### 3. Client
 
-Navigate to the client directory and create a .env file:
-
-```
-VITE_WS_URL=wss://localhost:8081
-VITE_API_URL=https://localhost:8081
-```
-
-Install dependencies and start the Vite development server:
-```
+```bash
+cd web-client
 npm install
+cp .env.example .env
 npm run dev
 ```
 
+The certificate is self-signed: open https://localhost:8081 once and accept it, then open https://localhost:5173.
+
 ## Testing
 
-The C backend includes an automated test suite covering:
-
-- configuration parsing
-- Base64 decoding
-- TCP socket initialization
-- thread pool synchronization
-- protocol parsing robustness
-- database business logic
-- registration
-- E2E key management
-- private messaging
-- group messaging
-- reactions
-- cascade deletion
-
-To run the test suite, go to the server directory and execute:
+```bash
+cd server && make test                      # uses the database from config.conf
+cd web-client && npm run lint && npm test && npm run build
 ```
-make test
-```
-Expected output:
-```
-Starting Comprehensive Test Suite for Messenger Server
 
-[OK] Config Parser (Valid File)
-[OK] Config Parser (Fallback Defaults)
-[OK] Config Parser (Missing File Handling)
-[OK] Base64 Decoder (All Padding Variations)
-[OK] File Logger
-[OK] TCP Socket Initialization
-[OK] Thread Pool Initialization and Destruction
-[OK] Protocol Parser Robustness
-[OK] Comprehensive Database Logic (Auth, P2P, Groups, E2E Keys, Reactions)
+The server tests cover configuration, avatar validation, command framing, registration, sessions, group key rotation, database logic and access control. If the database is unavailable, its tests are marked `[SKIP]`. They create and delete users named `test_user_*`.
 
-All tests completed successfully!
-```
+## Protocol
+
+Commands and replies are lines of text ending with `\n`. Arguments marked with `%` are percent-encoded (`encodeURIComponent`), so they may contain spaces and quotes. Only `REGISTER`, `LOGIN`, `RESUME` and `EXIT` work without signing in. `REF` is any positive number chosen by the client; the reply repeats it, which tells apart messages sent in a row. Failed commands are answered with `ERROR <text>` unless stated otherwise.
+
+### Accounts and Sessions
+
+| Command | Arguments | Description |
+| :--- | :--- | :--- |
+| `REGISTER` | `<username> <password%> <pub_key>` | Creates an account. Replies `REGISTERED` or `AUTH_ERROR`. |
+| `LOGIN` | `<username> <password%>` | Replies `AUTH_OK <user_id> <token> <username>` or `AUTH_ERROR`. |
+| `RESUME` | `<token>` | Signs in by a session token (valid for 30 days). Same replies as `LOGIN`. |
+| `LOGOUT` | *(none)* | Revokes the session token. Replies `LOGGED_OUT`. |
+| `CHANGE_PASSWORD` | `<old%> <new%>` | Replies `PASSWORD_CHANGED` or `PASSWORD_ERROR`. Ends the user's other sessions. |
+| `UPDATE_PROFILE` | `[DISPLAY_NAME "name%"] [AVATAR "data_url"]` | Changes the display name and/or the avatar (PNG, JPEG, GIF or WebP up to 1 MB). |
+| `GET_PROFILE` | *(none)* | Returns the current user's profile. |
+| `EXIT` | *(none)* | Closes the connection. |
+
+### Private Messaging
+
+| Command | Arguments | Description |
+| :--- | :--- | :--- |
+| `SEND` | `<recipient> [REF n] [REPLY_TO id] <msg>` | Sends an encrypted message. Replies `SENT <msg_id> <ref>` or `SEND_FAILED <ref>`. |
+| `HISTORY` | `<username>` | Returns the messages of a private chat. |
+
+### Group Chats
+
+| Command | Arguments | Description |
+| :--- | :--- | :--- |
+| `CREATE_GROUP` | `<name%>` | Creates a group with the caller as its admin. Replies `GROUP_CREATED <group_id>`. |
+| `UPDATE_GROUP` | `<group_id> [NAME "name%"] [AVATAR "data_url"]` | Changes the name or the avatar. Admins only. |
+| `SEND_GROUP` | `<group_id> [REF n] [REPLY_TO id] <msg>` | Sends an encrypted message. Replies `GROUP_MESSAGE_SENT <msg_id> <ref>` or `SEND_FAILED <ref>`. |
+| `GROUP_HISTORY` | `<group_id>` | Returns the messages of a group. |
+| `ADD_GROUP_MEMBER` | `<group_id> <username> <key_version> <sealed_key>` | Adds a user together with the current group key sealed for them. Admins only. |
+| `REMOVE_GROUP_MEMBER` | `<group_id> <username>` | Removes a user and marks the group key as stale. Admins only. |
+| `LEAVE_GROUP` | `<group_id>` | Leaves the group. If no admin remains, the oldest member becomes one. |
+| `GET_GROUP_MEMBERS` | `<group_id>` | Returns the members and their roles. |
+
+### Message Actions and Data
+
+| Command | Arguments | Description |
+| :--- | :--- | :--- |
+| `EDIT_MESSAGE` | `<msg_id> <new_content>` | Edits the caller's own message. |
+| `DELETE_MESSAGE` | `<msg_id>` | Erases the content of the caller's own message for everyone. |
+| `REACT` | `<msg_id> <emoji>` | Adds the reaction or removes it if it exists. |
+| `GET_CHATS` | *(none)* | Returns private and group chats in one list. |
+| `SEARCH_USERS` | `<query%>` | Searches by username or display name. |
+
+### E2EE Keys
+
+| Command | Arguments | Description |
+| :--- | :--- | :--- |
+| `UPDATE_PUBLIC_KEY` | `<pub_key>` | Replaces the user's public key. Their old group keys are deleted and their groups marked for rotation. |
+| `GET_PUBLIC_KEY` | `<username>` | Replies `PUBLIC_KEY <username> <key>`, or `NONE` instead of the key. |
+| `GET_GROUP_KEYS` | `<group_id>` | Returns all versions of the group key sealed for the caller, and whether it must be rotated. |
+| `ROTATE_GROUP_KEY` | `<group_id> <new_version> (<username> <sealed_key>)...` | Installs a new key, with exactly one sealed copy for every current member. Admins only. |
+
+### Notifications from the Server
+
+They carry only identifiers; the client then requests the data.
+
+| Notification | Meaning |
+| :--- | :--- |
+| `NEW_MESSAGE <username>`, `GROUP_NEW_MESSAGE <group_id>` | A new message |
+| `MESSAGE_UPDATED` | A message was edited, deleted or got a reaction |
+| `NEW_CHAT` | The list of chats has changed |
+| `GROUP_KEY_UPDATED <group_id>` | The group key was replaced or has to be |
