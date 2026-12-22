@@ -118,9 +118,19 @@ TLS и E2EE решают разные задачи:
 
 ## Запуск проекта
 
+### Через Docker
+
+```bash
+docker compose up --build
+```
+
+Затем откройте https://localhost:8443 и примите самоподписанный сертификат. Этот вариант для локального запуска: пароль базы лежит в репозитории. `docker compose down --volumes` удаляет все данные.
+
+### Без Docker
+
 Нужен Linux или WSL с gcc, make, PostgreSQL, `libwebsockets-dev`, `libsodium-dev`, `libpq-dev` и Node.js 20.19+.
 
-### 1. База данных
+#### 1. База данных
 
 > `script.sql` удаляет существующие таблицы. Чтобы обновить базу, созданную до появления сессий, выполните вместо него `server/sql/migrations/001_sessions_and_key_versions.sql`.
 
@@ -130,7 +140,7 @@ sudo -u postgres psql -c "CREATE DATABASE messenger OWNER admin"
 psql -h localhost -U admin -d messenger -f server/sql/script.sql
 ```
 
-### 2. Сервер
+#### 2. Сервер
 
 ```bash
 cd server
@@ -140,7 +150,7 @@ make
 ./server
 ```
 
-### 3. Клиент
+#### 3. Клиент
 
 ```bash
 cd web-client
@@ -159,6 +169,8 @@ cd web-client && npm run lint && npm test && npm run build
 ```
 
 Тесты сервера проверяют конфигурацию, аватары, разбор потока команд, регистрацию, сессии, смену ключей групп, работу с базой и права доступа. Если база недоступна, её тесты помечаются `[SKIP]`. Они создают и удаляют пользователей `test_user_*`.
+
+GitHub Actions запускает всё это на каждый pull request, причём тесты сервера — с AddressSanitizer и UndefinedBehaviorSanitizer, и ещё поднимает проект в Docker.
 
 ## Протокол
 
@@ -226,3 +238,7 @@ cd web-client && npm run lint && npm test && npm run build
 | `MESSAGE_UPDATED` | Сообщение изменено, удалено или получило реакцию |
 | `NEW_CHAT` | Изменился список чатов |
 | `GROUP_KEY_UPDATED <group_id>` | Ключ группы заменён или его пора заменить |
+
+## Лицензия
+
+[MIT](LICENSE)

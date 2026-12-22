@@ -71,9 +71,19 @@ The private key is kept in IndexedDB, encrypted with a non-extractable WebCrypto
 
 ## Getting Started
 
+### With Docker
+
+```bash
+docker compose up --build
+```
+
+Then open https://localhost:8443 and accept the self-signed certificate. This setup is for local use: the database password is in the repository. `docker compose down --volumes` deletes all data.
+
+### Without Docker
+
 You need Linux or WSL with gcc, make, PostgreSQL, `libwebsockets-dev`, `libsodium-dev`, `libpq-dev` and Node.js 20.19+.
 
-### 1. Database
+#### 1. Database
 
 > `script.sql` deletes existing tables. To update a database created before sessions were added, run `server/sql/migrations/001_sessions_and_key_versions.sql` instead.
 
@@ -83,7 +93,7 @@ sudo -u postgres psql -c "CREATE DATABASE messenger OWNER admin"
 psql -h localhost -U admin -d messenger -f server/sql/script.sql
 ```
 
-### 2. Server
+#### 2. Server
 
 ```bash
 cd server
@@ -93,7 +103,7 @@ make
 ./server
 ```
 
-### 3. Client
+#### 3. Client
 
 ```bash
 cd web-client
@@ -112,6 +122,8 @@ cd web-client && npm run lint && npm test && npm run build
 ```
 
 The server tests cover configuration, avatar validation, command framing, registration, sessions, group key rotation, database logic and access control. If the database is unavailable, its tests are marked `[SKIP]`. They create and delete users named `test_user_*`.
+
+GitHub Actions runs all of this on every pull request, with the server tests under AddressSanitizer and UndefinedBehaviorSanitizer, and also starts the Docker setup.
 
 ## Protocol
 
@@ -179,3 +191,7 @@ They carry only identifiers; the client then requests the data.
 | `MESSAGE_UPDATED` | A message was edited, deleted or got a reaction |
 | `NEW_CHAT` | The list of chats has changed |
 | `GROUP_KEY_UPDATED <group_id>` | The group key was replaced or has to be |
+
+## License
+
+[MIT](LICENSE)
