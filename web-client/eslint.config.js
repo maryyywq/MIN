@@ -20,4 +20,9 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // A context lives next to its hook, and a UI component next to its style variants.
+    files: ['src/contexts/**', 'src/i18n/**', 'src/components/ui/**'],
+    rules: { 'react-refresh/only-export-components': 'off' },
+  },
 ])

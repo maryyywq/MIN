@@ -1,75 +1,86 @@
-import { useEffect, useRef, useState } from 'react';
-import { parseServerMessage } from '../utils/parser';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { parseServerMessage } from '@/utils/protocol';
 
-export type MessageHandler = (payload: string, multiline?: string) => void;
+export type MessageHandler = (payload: string) => void;
 
+const MIN_RETRY_MS = 500;
+const MAX_RETRY_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 10_000;
+
+/** Keeps a WebSocket open, reconnecting with exponential backoff, and dispatches lines by status. */
 export function useWebSocket(url: string) {
   const [isConnected, setIsConnected] = useState(false);
-  const wsRef = useRef<WebSocket | null>(null);
-  const handlersRef = useRef<Map<string, Set<MessageHandler>>>(new Map());
-  const bufferRef = useRef<string>(''); 
+  const socketRef = useRef<WebSocket | null>(null);
+  const handlersRef = useRef(new Map<string, Set<MessageHandler>>());
 
   useEffect(() => {
-    const ws = new WebSocket(url);
-    wsRef.current = ws;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = MIN_RETRY_MS;
+    let disposed = false;
 
-    ws.onopen = () => {
-      console.log('✅ WebSocket Connected');
-      setIsConnected(true);
-      bufferRef.current = ''; 
-    };
+    const connect = () => {
+      const socket = new WebSocket(url);
+      socketRef.current = socket;
+      let buffer = '';
 
-    ws.onclose = () => setIsConnected(false);
-    ws.onerror = (err) => console.error('WebSocket error', err);
-
-    ws.onmessage = (event) => {
-      bufferRef.current += event.data;
-      let lines = bufferRef.current.split('\n');
-      bufferRef.current = lines.pop() || '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-
-        console.log('📨 Received Line:', trimmed);
-        const parsed = parseServerMessage(trimmed);
-        
-        const handlers = handlersRef.current.get(parsed.status);
-        if (handlers) {
-          handlers.forEach(handler => handler(parsed.payload, parsed.multiline));
+      socket.onopen = () => {
+        retryDelay = MIN_RETRY_MS;
+        setIsConnected(true);
+      };
+      socket.onclose = () => {
+        if (disposed) return;
+        setIsConnected(false);
+        retryTimer = setTimeout(connect, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS);
+      };
+      socket.onmessage = (event: MessageEvent<string>) => {
+        const lines = (buffer + event.data).split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          const { status, payload } = parseServerMessage(line.trim());
+          // Copy: a handler may unsubscribe itself while we iterate.
+          [...(handlersRef.current.get(status) ?? [])].forEach(handler => handler(payload));
         }
-      }
+      };
     };
 
-    return () => ws.close();
+    connect();
+    return () => {
+      disposed = true;
+      clearTimeout(retryTimer);
+      socketRef.current?.close();
+    };
   }, [url]);
 
-  const send = (message: string) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(message + '\n');
-    }
-  };
+  /** Returns false if the command could not be sent because there is no connection. */
+  const send = useCallback((command: string): boolean => {
+    const socket = socketRef.current;
+    if (socket?.readyState !== WebSocket.OPEN) return false;
+    socket.send(command + '\n');
+    return true;
+  }, []);
 
-  const addHandler = (status: string, handler: MessageHandler) => {
-    if (!handlersRef.current.has(status)) {
-      handlersRef.current.set(status, new Set());
-    }
-    handlersRef.current.get(status)!.add(handler);
-  };
+  /** Subscribes to a status and returns the function that unsubscribes. */
+  const on = useCallback((status: string, handler: MessageHandler) => {
+    const handlers = handlersRef.current.get(status) ?? new Set();
+    handlersRef.current.set(status, handlers.add(handler));
+    return () => { handlers.delete(handler); };
+  }, []);
 
-  const removeHandler = (status: string, handler?: MessageHandler) => {
-    const handlers = handlersRef.current.get(status);
-    if (!handlers) return;
-    
-    if (handler) {
-      handlers.delete(handler);
-      if (handlers.size === 0) {
-        handlersRef.current.delete(status);
-      }
-    } else {
-      handlersRef.current.delete(status); 
-    }
-  };
+  /** Sends a command and waits for one of the two statuses the server answers it with. */
+  const request = useCallback((command: string, success: string, failure: string): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const finish = (settle: () => void) => {
+        offSuccess();
+        offFailure();
+        clearTimeout(timer);
+        settle();
+      };
+      const offSuccess = on(success, payload => finish(() => resolve(payload)));
+      const offFailure = on(failure, payload => finish(() => reject(new Error(payload))));
+      const timer = setTimeout(() => finish(() => reject(new Error('Timeout'))), REQUEST_TIMEOUT_MS);
+      if (!send(command)) finish(() => reject(new Error('Not connected')));
+    }), [on, send]);
 
-  return { isConnected, send, addHandler, removeHandler };
+  return useMemo(() => ({ isConnected, send, on, request }), [isConnected, send, on, request]);
 }

@@ -3,7 +3,7 @@ import { Toaster as HotToaster } from 'react-hot-toast';
 export const Toaster = () => {
   return (
     <HotToaster
-      position="top-center"
+      position="bottom-right"
       toastOptions={{
         duration: 4000,
         style: {

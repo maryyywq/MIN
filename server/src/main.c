@@ -1,123 +1,76 @@
-#include <stdio.h>      
-#include <stdlib.h>     
-#include <signal.h>     
-#include <unistd.h>     
-#include <pthread.h>    
-#include <string.h>    
-#include <errno.h>      
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sodium.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
-#include "server.h"     // объявления функций server_init, server_run, переменная server_running
-#include "thread_pool.h"// функции thread_pool_init, thread_pool_add_task, thread_pool_destroy
-#include "logger.h"     // логирование: logger_init, logger_write, logger_close
-#include "config.h"     // структура server_config_t, config_load, глобальная переменная config
-#include "ws_server.h"  // функция ws_server_thread (запуск WebSocket-сервера в отдельном потоке)
+#include "config.h"
+#include "db.h"
+#include "logger.h"
+#include "server.h"
+#include "thread_pool.h"
+#include "ws_server.h"
 
-/* 
- * Глобальный флаг, управляющий работой основного цикла сервера.
- * Объявлен как volatile, чтобы компилятор не оптимизировал его чтение,
- * так как флаг изменяется асинхронно из обработчика сигналов.
- */
-volatile bool server_running = true;
-
-/* 
- * Глобальный экземпляр конфигурации.
- * Разделяется между разными модулями через extern в config.h.
- */
+atomic_bool server_running = true;
 server_config_t config;
 
-/* 
- * Обработчик сигналов для корректного завершения работы.
- * Перехватывает SIGINT (Ctrl+C) и SIGTERM, устанавливает флаг server_running в false,
- * чтобы основные циклы могли выйти чисто.
- */
+/* В обработчике сигнала нельзя вызывать logger_write: он захватывает мьютекс. */
 static void signal_handler(int sig) {
-    if (sig == SIGINT || sig == SIGTERM) {
-        server_running = false;   // сигнал остановки – завершаем работу
-        logger_write("Received signal %d, initiating graceful shutdown...", sig);
-    }
+    (void)sig;
+    server_running = false;
 }
 
 int main(int argc, char *argv[]) {
-    // Имя файла конфигурации по умолчанию
-    const char *config_file = "config.conf";
-    // Если в командной строке передан аргумент, используем его как имя файла конфигурации
-    if (argc > 1) {
-        config_file = argv[1];
-    }
-
-    // Загружаем настройки сервера из конфигурационного файла
+    const char *config_file = argc > 1 ? argv[1] : "config.conf";
     if (!config_load(config_file, &config)) {
         fprintf(stderr, "Failed to load configuration from %s\n", config_file);
-        return EXIT_FAILURE;   // завершаем с кодом ошибки
-    }
-
-    // Настраиваем обработчики сигналов для перехвата сигналов завершения
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));      // обнуляем структуру
-    sa.sa_handler = signal_handler;  // устанавливаем наш обработчик
-    sigemptyset(&sa.sa_mask);        // не блокируем дополнительные сигналы во время обработки
-    sa.sa_flags = 0;                 // без специальных флагов
-    sigaction(SIGINT, &sa, NULL);    // перехватываем Ctrl+C
-    sigaction(SIGTERM, &sa, NULL);   // перехватываем сигнал завершения от системы
-
-    // Инициализируем систему логирования
-    logger_init(config.log_file);
-    logger_write("=== Messenger Server Starting ===");
-    logger_write("Configuration loaded:");
-    logger_write("  TCP port: %d", config.port);
-    logger_write("  WebSocket port: %d", config.ws_port);
-    logger_write("  Thread pool size: %d", config.thread_pool_size);
-    logger_write("  Max clients backlog: %d", config.max_clients);
-    logger_write("  Log file: %s", config.log_file);
-
-    // Создаём и инициализируем основной TCP-серверный сокет 
-    int server_fd = server_init(config.port, config.max_clients);
-    if (server_fd < 0) {
-        logger_write("Failed to initialize TCP server socket");
         return EXIT_FAILURE;
     }
-    logger_write("TCP server listening on port %d", config.port);
-
-    // Инициализируем пул потоков для асинхронной обработки входящих TCP-подключений
-    thread_pool_init(config.thread_pool_size, config.max_clients * 2);
-    logger_write("Thread pool initialized with %d threads", config.thread_pool_size);
-
-    // Запускаем отдельный поток для работы Secure WebSocket (WSS) сервера
-    pthread_t ws_thread;
-    if (pthread_create(&ws_thread, NULL, ws_server_thread, NULL) != 0) { 
-        logger_write("Failed to create WebSocket thread: %s", strerror(errno));
-        // поток не создан, но сервер продолжит работу без WebSocket
-    } else {
-        logger_write("WebSocket thread started successfully");
+    if (sodium_init() < 0) {
+        fprintf(stderr, "Failed to initialize libsodium\n");
+        return EXIT_FAILURE;
     }
 
-    // Запускаем основной цикл приёма TCP-подключений 
+    struct sigaction sa = {.sa_handler = signal_handler};
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+
+    logger_init(config.log_file);
+    logger_write("=== Messenger Server Starting (TCP %d, WSS %d, %d threads) ===",
+                 config.port, config.ws_port, config.thread_pool_size);
+
+    PGconn *db = db_connect(config.db_conninfo);
+    if (!db) {
+        fprintf(stderr, "Failed to connect to the database, see %s\n", config.log_file);
+        return EXIT_FAILURE;
+    }
+    db_reset_presence(db);
+    db_disconnect(db);
+
+    int server_fd = server_init(config.tcp_address, config.port, config.max_clients);
+    if (server_fd < 0 || !thread_pool_init(config.thread_pool_size, config.max_clients, handle_client)) {
+        fprintf(stderr, "Failed to start TCP server, see %s\n", config.log_file);
+        return EXIT_FAILURE;
+    }
+
+    pthread_t ws_thread;
+    int error = pthread_create(&ws_thread, NULL, ws_server_thread, NULL);
+    if (error) {
+        fprintf(stderr, "Failed to start WebSocket server: %s\n", strerror(error));
+        return EXIT_FAILURE;
+    }
+
     server_run(server_fd);
 
-    /* 
-     * ПОСЛЕДОВАТЕЛЬНОСТЬ ЗАВЕРШЕНИЯ
-     * Сюда мы попадаем только после того, как обработчик сигналов установит server_running = false.
-     */
-    logger_write("Shutting down the server...");
-
-    // Останавливаем пул потоков: дожидаемся завершения всех задач и закрываем потоки
+    logger_write("Shutting down...");
     thread_pool_destroy();
-    logger_write("Thread pool stopped");
-
-    // Дожидаемся завершения потока WebSocket (если он был создан)
-    if (ws_thread) {
-        pthread_join(ws_thread, NULL); // Блокируем текущий поток до тех пор, пока поток ws_thread не завершится, NULL - сохраняемое значение потока
-        logger_write("WebSocket thread stopped");
-    }
-
-    // Закрываем основной серверный сокет
+    ws_server_stop();
+    pthread_join(ws_thread, NULL);
     close(server_fd);
-    logger_write("TCP server socket closed");
-
     logger_write("=== Messenger Server Shutdown Complete ===");
-    
-    // Закрываем лог-файл и освобождаем ресурсы
     logger_close();
-
     return EXIT_SUCCESS;
 }

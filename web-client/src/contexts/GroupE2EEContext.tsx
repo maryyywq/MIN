@@ -1,193 +1,180 @@
-import React, { createContext, useContext, useRef, useCallback, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
+import toast from 'react-hot-toast';
+import { useLanguage } from '@/i18n/LanguageContext';
+import {
+  decryptWithGroupKey, encryptWithGroupKey, generateGroupKey, openGroupKey, sealGroupKey,
+} from '@/services/crypto';
+import type { GroupMember } from '@/types';
+import { parseJson } from '@/utils/protocol';
+import { KeyChangedError, useE2EE } from './E2EEContext';
 import { useSocket } from './SocketContext';
-import { useE2EE } from './E2EEContext';
-import sodium from 'libsodium-wrappers';
+
+const KEY_TIMEOUT_MS = 5000;
+
+interface GroupKeysReply {
+  group_id: number;
+  /** Version of the key that new messages must use. */
+  version: number;
+  /** The set of members or their keys changed, so an admin has to rotate the group key. */
+  stale: boolean;
+  role: 'admin' | 'member';
+  /** Sealed keys by version. Old versions are needed to read old messages. */
+  keys: Record<string, string>;
+}
+
+interface GroupKeys {
+  version: number;
+  byVersion: Map<number, string>;
+}
 
 interface GroupE2EEContextValue {
-    getGroupKey: (groupId: number) => Promise<string | null>;
-    createAndDistributeGroupKey: (groupId: number, members: string[]) => Promise<string | null>;
-    encryptGroupMessage: (groupId: number, plaintext: string) => Promise<string>;
-    decryptGroupMessage: (groupId: number, encryptedBase64: string) => Promise<string>;
-    saveGroupKeyLocally: (groupId: number, keyBase64: string) => void;
+  /** Creates the first key of a new group and adds its members, the creator included. */
+  setUpGroup: (groupId: number, usernames: string[]) => Promise<void>;
+  addMember: (groupId: number, username: string) => Promise<void>;
+  /** Both resolve to a synchronous function bound to the keys of that group. */
+  encryptForGroup: (groupId: number) => Promise<(text: string) => string>;
+  decryptForGroup: (groupId: number) => Promise<(encrypted: string) => string>;
 }
 
 const GroupE2EEContext = createContext<GroupE2EEContextValue | null>(null);
 
 export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-    const { send, on, off } = useSocket();
-    const { getPublicKeyForUser } = useE2EE();
-    const groupKeysRef = useRef<Map<number, string>>(new Map());
-    const pendingPromises = useRef<Map<number, Promise<string | null>>>(new Map());
-    const [sodiumReady, setSodiumReady] = useState(false);
+  const { send, on, request } = useSocket();
+  const { identity, confirmIdentity, getContactKey } = useE2EE();
+  const { t } = useLanguage();
+  const cache = useRef(new Map<number, Promise<GroupKeys>>());
+  const waiting = useRef(new Map<number, (keys: GroupKeys) => void>());
+  const rotating = useRef(new Set<number>());
 
-    useEffect(() => {
-        sodium.ready.then(() => setSodiumReady(true));
+  // Group keys live only in memory: they are always available from the server in sealed form.
+  useEffect(() => {
+    cache.current.clear();
+    rotating.current.clear();
+  }, [identity]);
+
+  useEffect(() => on('GROUP_KEYS', payload => {
+    const reply = parseJson<GroupKeysReply>(payload);
+    if (!reply?.group_id || !identity) return;
+
+    const byVersion = new Map<number, string>();
+    for (const [version, sealed] of Object.entries(reply.keys)) {
+      try {
+        byVersion.set(Number(version), openGroupKey(sealed, identity));
+      } catch {
+        console.warn(`Cannot open key ${version} of group ${reply.group_id}`);
+      }
+    }
+    const keys = { version: reply.version, byVersion };
+    cache.current.set(reply.group_id, Promise.resolve(keys));
+    waiting.current.get(reply.group_id)?.(keys);
+    waiting.current.delete(reply.group_id);
+
+    if (reply.stale && reply.role === 'admin' && !rotating.current.has(reply.group_id)) {
+      rotating.current.add(reply.group_id);
+      send(`GET_GROUP_MEMBERS ${reply.group_id}`);
+    }
+  }), [on, send, identity]);
+
+  // Second step of a rotation: the list of members has arrived.
+  useEffect(() => on('GROUP_MEMBERS', payload => {
+    const reply = parseJson<{ group_id: number; members: GroupMember[] }>(payload);
+    if (!reply || !rotating.current.has(reply.group_id)) return;
+
+    const rotate = async () => {
+      const current = await cache.current.get(reply.group_id);
+      // A device with a replaced key would seal the group key for its owner with that old key.
+      if (!current || !await confirmIdentity()) return;
+      const groupKey = generateGroupKey();
+      const sealed = await Promise.all(reply.members.map(async ({ username }) => {
+        const publicKey = await getContactKey(username);
+        if (!publicKey) throw new Error(`${username} has no encryption key`);
+        return `${username} ${sealGroupKey(groupKey, publicKey)}`;
+      }));
+      send(`ROTATE_GROUP_KEY ${reply.group_id} ${current.version + 1} ${sealed.join(' ')}`);
+    };
+    rotate()
+      .catch(error => {
+        if (error instanceof KeyChangedError) toast.error(`${error.username}: ${t('security.keyChanged')}`);
+        else console.error('Cannot rotate the group key', error);
+      })
+      .finally(() => rotating.current.delete(reply.group_id));
+  }), [on, send, confirmIdentity, getContactKey, t]);
+
+  const requestKeys = useCallback((groupId: number): Promise<GroupKeys> => {
+    const promise = new Promise<GroupKeys>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        waiting.current.delete(groupId);
+        cache.current.delete(groupId);
+        reject(new Error('Timeout'));
+      }, KEY_TIMEOUT_MS);
+      waiting.current.set(groupId, keys => {
+        clearTimeout(timer);
+        resolve(keys);
+      });
+    });
+    cache.current.set(groupId, promise);
+    send(`GET_GROUP_KEYS ${groupId}`);
+    return promise;
+  }, [send]);
+
+  const getKeys = useCallback(
+    (groupId: number) => cache.current.get(groupId) ?? requestKeys(groupId), [requestKeys]);
+
+  useEffect(() => on('GROUP_KEY_UPDATED', payload => {
+    // A request already under way will get the fresh keys anyway.
+    if (!waiting.current.has(Number(payload))) requestKeys(Number(payload)).catch(() => undefined);
+  }), [on, requestKeys]);
+
+  const sendInvitation = useCallback(async (groupId: number, username: string, version: number, groupKey: string) => {
+    const publicKey = await getContactKey(username);
+    if (!publicKey) throw new Error(`${username} has no encryption key`);
+    await request(`ADD_GROUP_MEMBER ${groupId} ${username} ${version} ${sealGroupKey(groupKey, publicKey)}`, 'OK', 'ERROR');
+  }, [request, getContactKey]);
+
+  const setUpGroup = useCallback(async (groupId: number, usernames: string[]) => {
+    const groupKey = generateGroupKey();
+    cache.current.set(groupId, Promise.resolve({ version: 1, byVersion: new Map([[1, groupKey]]) }));
+    for (const username of usernames) await sendInvitation(groupId, username, 1, groupKey);
+  }, [sendInvitation]);
+
+  const addMember = useCallback(async (groupId: number, username: string) => {
+    const { version, byVersion } = await getKeys(groupId);
+    const groupKey = byVersion.get(version);
+    if (!groupKey) throw new Error('No group key');
+    await sendInvitation(groupId, username, version, groupKey);
+  }, [getKeys, sendInvitation]);
+
+  const encryptForGroup = useCallback(async (groupId: number) => {
+    const { version, byVersion } = await getKeys(groupId);
+    const groupKey = byVersion.get(version);
+    if (!groupKey) throw new Error('No group key');
+    return (text: string) => encryptWithGroupKey(text, groupKey);
+  }, [getKeys]);
+
+  const decryptForGroup = useCallback(async (groupId: number) => {
+    const { byVersion } = await getKeys(groupId);
+    const newestFirst = [...byVersion].sort(([a], [b]) => b - a).map(([, key]) => key);
+    // Messages do not name their key version; decryption is authenticated, so a wrong key just fails.
+    return (encrypted: string) => {
+      for (const key of newestFirst) {
         try {
-            const stored = localStorage.getItem('groupKeys');
-            if (stored) {
-                const parsed = JSON.parse(stored);
-                for (const [gidStr, key] of Object.entries(parsed)) {
-                    groupKeysRef.current.set(Number(gidStr), key as string);
-                }
-            }
-        } catch (e) {}
-    }, []);
-
-    useEffect(() => {
-        const handleKeyUpdate = (payload: string) => {
-            const gid = parseInt(payload, 10);
-            if (!isNaN(gid)) {
-                groupKeysRef.current.delete(gid);
-                try {
-                    const stored = localStorage.getItem('groupKeys');
-                    if (stored) {
-                        const obj = JSON.parse(stored);
-                        delete obj[gid];
-                        localStorage.setItem('groupKeys', JSON.stringify(obj));
-                    }
-                } catch(e) {}
-                
-                send(`GET_GROUP_KEYS ${gid}`);
-            }
-        };
-
-        on('GROUP_KEY_UPDATED', handleKeyUpdate);
-        return () => off('GROUP_KEY_UPDATED', handleKeyUpdate);
-    }, [on, off, send]);
-
-    const saveGroupKeyLocally = useCallback((groupId: number, keyBase64: string) => {
-        groupKeysRef.current.set(groupId, keyBase64);
-        try {
-            const stored = localStorage.getItem('groupKeys');
-            const obj = stored ? JSON.parse(stored) : {};
-            obj[groupId] = keyBase64;
-            localStorage.setItem('groupKeys', JSON.stringify(obj));
-        } catch (e) {}
-    }, []);
-
-    const getGroupKey = useCallback(async (groupId: number): Promise<string | null> => {
-        await sodium.ready;
-        if (groupKeysRef.current.has(groupId)) {
-            return groupKeysRef.current.get(groupId)!;
+          return decryptWithGroupKey(encrypted, key);
+        } catch {
+          // Try an older key.
         }
-        if (pendingPromises.current.has(groupId)) {
-            return pendingPromises.current.get(groupId)!;
-        }
+      }
+      throw new Error('No suitable group key');
+    };
+  }, [getKeys]);
 
-        const promise = new Promise<string | null>((resolve) => {
-            const handler = async (payload: string) => {
-                try {
-                    if (!payload || payload === '{}' || payload.startsWith('ERROR')) {
-                        resolve(null);
-                        return;
-                    }
-                    const keys = JSON.parse(payload);
-                    const userIdStr = localStorage.getItem('current_user_id');
-                    if (!userIdStr) { resolve(null); return; }
-                    
-                    const encryptedKey = keys[userIdStr];
-                    if (!encryptedKey) { resolve(null); return; }
-
-                    const { e2ee } = await import('@/services/e2ee');
-                    await e2ee.init();
-                    const privateKey = e2ee.getPrivateKey();
-                    const publicKey = e2ee.getPublicKey();
-
-                    if (!privateKey || !publicKey) { resolve(null); return; }
-
-                    const decrypted = sodium.crypto_box_seal_open(
-                        sodium.from_base64(encryptedKey),
-                        sodium.from_base64(publicKey),
-                        sodium.from_base64(privateKey)
-                    );
-                    
-                    const keyBase64 = sodium.to_base64(decrypted);
-                    saveGroupKeyLocally(groupId, keyBase64);
-                    resolve(keyBase64);
-                } catch (error) {
-                    resolve(null); 
-                } finally {
-                    off('GROUP_KEYS', handler);
-                    pendingPromises.current.delete(groupId);
-                }
-            };
-
-            on('GROUP_KEYS', handler);
-            send(`GET_GROUP_KEYS ${groupId}`);
-            
-            setTimeout(() => {
-                if (pendingPromises.current.has(groupId)) {
-                    off('GROUP_KEYS', handler);
-                    pendingPromises.current.delete(groupId);
-                    resolve(null);
-                }
-            }, 5000);
-        });
-
-        pendingPromises.current.set(groupId, promise);
-        return promise;
-    }, [send, on, off, saveGroupKeyLocally]);
-
-    const createAndDistributeGroupKey = useCallback(async (groupId: number, usernames: string[]): Promise<string | null> => {
-        await sodium.ready;
-        const keyBytes = sodium.crypto_secretbox_keygen();
-        const keyBase64 = sodium.to_base64(keyBytes);
-        saveGroupKeyLocally(groupId, keyBase64);
-
-        for (const username of usernames) {
-            const pubKeyBase64 = await getPublicKeyForUser(username);
-            if (!pubKeyBase64) continue;
-
-            const pubKeyBytes = sodium.from_base64(pubKeyBase64);
-            const encrypted = sodium.crypto_box_seal(keyBytes, pubKeyBytes);
-            const encKeyBase64 = sodium.to_base64(encrypted);
-            send(`ADD_GROUP_MEMBER ${groupId} ${username} ${encKeyBase64}`);
-        }
-        return keyBase64;
-    }, [send, getPublicKeyForUser, saveGroupKeyLocally]);
-
-    const encryptGroupMessage = useCallback(async (groupId: number, plaintext: string): Promise<string> => {
-        await sodium.ready;
-        const key = await getGroupKey(groupId);
-        if (!key) throw new Error('No group key');
-        
-        const keyBytes = sodium.from_base64(key);
-        const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
-        const ciphertext = sodium.crypto_secretbox_easy(plaintext, nonce, keyBytes);
-        const combined = new Uint8Array(nonce.length + ciphertext.length);
-        combined.set(nonce, 0);
-        combined.set(ciphertext, nonce.length);
-        
-        return sodium.to_base64(combined);
-    }, [getGroupKey]);
-
-    const decryptGroupMessage = useCallback(async (groupId: number, encryptedBase64: string): Promise<string> => {
-        await sodium.ready;
-        const key = await getGroupKey(groupId);
-        
-        if (!key) throw new Error('NO_KEY');
-        
-        try {
-            const keyBytes = sodium.from_base64(key);
-            const combined = sodium.from_base64(encryptedBase64);
-            const nonce = combined.slice(0, sodium.crypto_secretbox_NONCEBYTES);
-            const ciphertext = combined.slice(sodium.crypto_secretbox_NONCEBYTES);
-            const plain = sodium.crypto_secretbox_open_easy(ciphertext, nonce, keyBytes);
-            return sodium.to_string(plain);
-        } catch (e) {
-            throw new Error('DECRYPT_FAILED');
-        }
-    }, [getGroupKey]);
-
-    return (
-        <GroupE2EEContext.Provider value={{ getGroupKey, createAndDistributeGroupKey, encryptGroupMessage, decryptGroupMessage, saveGroupKeyLocally }}>
-            {children}
-        </GroupE2EEContext.Provider>
-    );
+  const value = useMemo(
+    () => ({ setUpGroup, addMember, encryptForGroup, decryptForGroup }),
+    [setUpGroup, addMember, encryptForGroup, decryptForGroup]);
+  return <GroupE2EEContext.Provider value={value}>{children}</GroupE2EEContext.Provider>;
 };
 
 export const useGroupE2EE = () => {
-    const ctx = useContext(GroupE2EEContext);
-    if (!ctx) throw new Error('useGroupE2EE must be used within GroupE2EEProvider');
-    return ctx;
+  const ctx = useContext(GroupE2EEContext);
+  if (!ctx) throw new Error('useGroupE2EE must be used within GroupE2EEProvider');
+  return ctx;
 };

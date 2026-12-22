@@ -21,17 +21,22 @@ $(TARGET): $(OBJECTS)
 	$(CC) $^ -o $@ $(LDFLAGS)
 
 $(OBJDIR)/%.o: $(SRCDIR)/%.c | $(OBJDIR)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 $(OBJDIR):
 	mkdir -p $(OBJDIR)
 
 # Testing target
-test: $(TEST_OBJECTS) $(SRCDIR)/tests.c
-	$(CC) $(CFLAGS) $(TEST_OBJECTS) $(SRCDIR)/tests.c -o $(TEST_TARGET) $(LDFLAGS)
+$(TEST_TARGET): $(TEST_OBJECTS) $(OBJDIR)/tests.o
+	$(CC) $^ -o $@ $(LDFLAGS)
+
+test: $(TEST_TARGET)
 	./$(TEST_TARGET)
 
 clean:
 	rm -rf $(OBJDIR) $(TARGET) $(TEST_TARGET)
 
 .PHONY: all clean test
+
+# Rebuild objects when the headers they include change
+-include $(wildcard $(OBJDIR)/*.d)

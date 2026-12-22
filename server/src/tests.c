@@ -1,28 +1,27 @@
-// test.c — комплексный набор юнит-тестов для всех модулей сервера:
-// конфигурация, base64, логгер, сеть, пул потоков, парсер протокола, бизнес-логика БД.
-// Запускается отдельно, не требует основного сервера.
+// Тесты сервера. Проверки с базой данных пропускаются, если к ней нельзя подключиться.
 
-#include <stdio.h>      
-#include <stdlib.h>     
-#include <string.h>     
-#include <assert.h>     
-#include <unistd.h>    
-#include <stdbool.h>    
-#include <sys/socket.h> 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+#include <sodium.h>
+#include <stdarg.h>
+#include <unistd.h>
+#include <stdbool.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 
-#include "config.h"     // server_config_t, config_load
-#include "logger.h"     // logger_init, logger_write, logger_close
-#include "server.h"     // server_init, server_run (не используется в тесте), server_running
-#include "thread_pool.h"// thread_pool_init, thread_pool_add_task, thread_pool_destroy
-#include "protocol.h"   // client_state_t, process_command
-#include "db.h"         // все функции работы с БД
+#include "avatar.h"
+#include "config.h"
+#include "logger.h"
+#include "server.h"
+#include "thread_pool.h"
+#include "protocol.h"
+#include "db.h"
 
-// Глобальные переменные, которые в реальном main.c определяются, но здесь нужны для линковки
-volatile bool server_running = true;   // флаг работы сервера (для теста не важен)
-server_config_t config;                // экземпляр конфигурации (заполняется тестами)
-
-// Предварительное объявление функции base64_decode, которая находится в protocol.c и не экспортируется в заголовок
-void base64_decode(const char *src, unsigned char *target);
+// В сервере эти переменные определяет main.c
+atomic_bool server_running = true;
+server_config_t config;
 
 // ========== 1. ТЕСТЫ КОНФИГУРАЦИИ ==========
 
@@ -32,8 +31,8 @@ void base64_decode(const char *src, unsigned char *target);
  */
 void test_config_parser() {
     const char *filename = "test_config_valid.conf";
-    FILE *f = fopen(filename, "w");    // открываем на запись
-    assert(f != NULL);                 // если не открылся — тест провален
+    FILE *f = fopen(filename, "w");
+    assert(f != NULL);
     
     // Пишем содержимое файла конфигурации
     fprintf(f, "# Mock config\n");
@@ -44,7 +43,7 @@ void test_config_parser() {
     fclose(f);
 
     server_config_t cfg;
-    bool result = config_load(filename, &cfg);   // загружаем
+    bool result = config_load(filename, &cfg);
 
     // Проверки
     assert(result == true);
@@ -53,7 +52,7 @@ void test_config_parser() {
     assert(cfg.thread_pool_size == 15);
     assert(strcmp(cfg.db_conninfo, "dbname=test user=admin") == 0);
 
-    unlink(filename);   // удаляем временный файл
+    unlink(filename);
     printf("[OK] Config Parser (Valid File)\n");
 }
 
@@ -64,13 +63,13 @@ void test_config_defaults() {
     const char *filename = "test_config_empty.conf";
     FILE *f = fopen(filename, "w");
     assert(f != NULL);
-    fclose(f);          // файл существует, но пустой
+    fclose(f);
 
     server_config_t cfg;
     bool result = config_load(filename, &cfg);
 
     assert(result == true);
-    assert(cfg.port == 8080);        // значения по умолчанию
+    assert(cfg.port == 8080);
     assert(cfg.ws_port == 8081);
 
     unlink(filename);
@@ -86,41 +85,34 @@ void test_config_missing() {
     // Файл не существует, будет выведен perror, но тест продолжает работу
     bool result = config_load("non_existent_file_xyz.conf", &cfg);
     assert(result == false);
-    printf("[OK] Config Parser (Missing File Handling)\n");
+
+    const char *filename = "test_config_invalid.conf";
+    FILE *f = fopen(filename, "w");
+    assert(f != NULL);
+    fprintf(f, "port = abc\n");
+    fclose(f);
+    assert(!config_load(filename, &cfg));
+    unlink(filename);
+    printf("[OK] Config Parser (Missing and Invalid Files)\n");
 }
 
-// ========== 2. ТЕСТЫ БАЗОВОГО ДЕКОДЕРА BASE64 ==========
+// ========== 2. АВАТАРЫ ==========
 
-/*
- * Проверка функции base64_decode на различных входных строках,
- * включая разные варианты padding и пустую строку.
- */
-void test_base64_decoder() {
-    // "Hello World" в Base64
-    const char *encoded1 = "SGVsbG8gV29ybGQ="; 
-    unsigned char decoded1[32] = {0};
-    base64_decode(encoded1, decoded1);
-    assert(strncmp((char *)decoded1, "Hello World", 11) == 0);
+void test_avatar() {
+    // Обрывок Base64 и картинка неподдерживаемого типа отклоняются
+    assert(save_avatar(0, "test", "data:image/png;base64,A") == NULL);
+    assert(save_avatar(0, "test", "PHN2Zz48c2NyaXB0Lz48L3N2Zz4=") == NULL);
 
-    // "Messenger"
-    const char *encoded2 = "TWVzc2VuZ2Vy"; 
-    unsigned char decoded2[32] = {0};
-    base64_decode(encoded2, decoded2);
-    assert(strncmp((char *)decoded2, "Messenger", 9) == 0);
+    char *url = save_avatar(0, "test", "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==");
+    assert(url != NULL);
+    assert(strncmp(url, "/uploads/test_0.png?v=", 22) == 0);
+    free(url);
 
-    // Двойной padding: строка "A" кодируется как "QQ=="
-    const char *encoded_double_pad = "QQ==";
-    unsigned char decoded_double_pad[10] = {0};
-    base64_decode(encoded_double_pad, decoded_double_pad);
-    assert(decoded_double_pad[0] == 'A');
-
-    // Пустая строка
-    const char *encoded_empty = "";
-    unsigned char decoded_empty[10] = {0};
-    base64_decode(encoded_empty, decoded_empty);
-    assert(decoded_empty[0] == '\0');
-
-    printf("[OK] Base64 Decoder (All Padding Variations)\n");
+    struct stat st;
+    assert(stat("uploads/test_0.png", &st) == 0);
+    assert(st.st_size == 16);
+    unlink("uploads/test_0.png");
+    printf("[OK] Avatar Validation\n");
 }
 
 // ========== 3. ТЕСТЫ ЛОГГЕРА ==========
@@ -131,9 +123,9 @@ void test_base64_decoder() {
 void test_logger() {
     const char *log_name = "test_output.log";
     
-    logger_init(log_name);                // создаём/открываем файл
-    logger_write("Test message code: %d", 200); // пишем
-    logger_close();                       // закрываем
+    logger_init(log_name);
+    logger_write("Test message code: %d", 200);
+    logger_close();
 
     FILE *f = fopen(log_name, "r");
     assert(f != NULL);
@@ -146,7 +138,7 @@ void test_logger() {
     assert(strstr(buffer, "Test message code: 200") != NULL);
     
     fclose(f);
-    unlink(log_name);    // удаляем временный файл
+    unlink(log_name);
     printf("[OK] File Logger\n");
 }
 
@@ -156,10 +148,10 @@ void test_logger() {
  * Тест инициализации TCP-серверного сокета: создание, привязка, прослушивание.
  */
 void test_server_init() {
-    int port = 45678;                     // любой свободный порт
-    int fd = server_init(port, 10);
+    int port = 45678;
+    int fd = server_init("127.0.0.1", port, 10);
     assert(fd > 0);
-    close(fd);                           // закрываем
+    close(fd);
     printf("[OK] TCP Socket Initialization\n");
 }
 
@@ -168,7 +160,7 @@ void test_server_init() {
  * завершение. Проверяет, что пул не падает при ошибочных fd.
  */
 void test_thread_pool() {
-    thread_pool_init(2, 10);             // 2 потока, очередь на 10 задач
+    assert(thread_pool_init(2, 10, handle_client));
     
     // Передаём заведомо невалидные файловые дескрипторы
     // Рабочие потоки должны обработать их без краха (close и завершение)
@@ -188,8 +180,8 @@ void test_thread_pool() {
 void test_protocol_parser() {
     client_state_t state;
     memset(&state, 0, sizeof(client_state_t));
-    state.fd = -1;               // нет реального сокета
-    state.db_conn = NULL;        // нет БД — тест не требует реальных операций
+    state.fd = -1;
+    state.db_conn = NULL;
 
     // Команда LOGIN без аргументов
     char cmd1[] = "LOGIN ";
@@ -223,7 +215,7 @@ void test_full_database_logic() {
     // Пытаемся загрузить конфигурацию из стандартного файла
     if (!config_load("config.conf", &config)) {
         // Если файл отсутствует, используем тестовую строку подключения
-        strcpy(config.db_conninfo, "dbname=postgres user=victor password=123 host=localhost");
+        strcpy(config.db_conninfo, "dbname=postgres user=postgres host=localhost");
     }
 
     PGconn *conn = db_connect(config.db_conninfo);
@@ -233,7 +225,7 @@ void test_full_database_logic() {
     }
 
     // Очищаем таблицу пользователей от предыдущих тестовых записей
-    PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'");
+    PQclear(PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'"));
 
     // --- Регистрация и аутентификация ---
     bool reg1 = db_register_user(conn, "test_user_A", "pass123", "pub_key_A");
@@ -262,7 +254,7 @@ void test_full_database_logic() {
     assert(strcmp(key_A, "pub_key_A") == 0);
     free(key_A);
 
-    bool key_update = db_update_public_key(conn, uid_B, "new_pub_key_B");
+    bool key_update = db_save_public_key(conn, uid_B, "new_pub_key_B");
     assert(key_update == true);
 
     // --- Личные сообщения и история ---
@@ -289,19 +281,19 @@ void test_full_database_logic() {
     free(hist_with_reaction);
 
     bool react2 = db_toggle_reaction(conn, msg_id_2, uid_A, "EMOJI_TEST");
-    assert(react2 == true);    // повторное нажатие — удаление реакции
+    assert(react2 == true);
 
     // --- Групповые чаты ---
     int group_id = db_create_group(conn, "Test Group", uid_A);
     assert(group_id > 0);
 
-    bool add_member = db_add_group_member_with_key(conn, group_id, uid_B, "encrypted_group_key_for_B");
+    bool add_member = db_add_group_member_with_key(conn, group_id, uid_B, 1, "encrypted_group_key_for_B");
     assert(add_member == true);
 
     int group_msg_id = db_save_group_message(conn, group_id, uid_A, "Welcome to the group", 0);
     assert(group_msg_id > 0);
 
-    char *group_keys = db_get_group_keys(conn, group_id);
+    char *group_keys = db_get_group_keys(conn, group_id, uid_B);
     assert(strstr(group_keys, "encrypted_group_key_for_B") != NULL);
     free(group_keys);
 
@@ -315,14 +307,284 @@ void test_full_database_logic() {
     assert(remove_member == true);
 
     // --- Удаление сообщения (soft delete) ---
-    bool deleted = db_delete_message_any(conn, msg_id_1);
+    bool deleted = db_delete_message(conn, msg_id_1, uid_A);
     assert(deleted == true);
 
     // Полная очистка тестовых данных (каскадом удалятся сообщения, ключи, участники групп)
-    PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'");
+    PQclear(PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'"));
 
     db_disconnect(conn);
     printf("[OK] Comprehensive Database Logic (Auth, P2P, Groups, E2E Keys, Reactions)\n");
+}
+
+// ========== 7. ПРАВА ДОСТУПА В КОМАНДАХ ПРОТОКОЛА ==========
+
+// Клиент, подключённый к process_command через пару сокетов: ответы читаются с другого конца
+typedef struct {
+    client_state_t state;
+    int peer;
+    char reply[8192];
+} test_client_t;
+
+static test_client_t *client_open(void) {
+    test_client_t *c = calloc(1, sizeof(*c));
+    int fds[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    c->state.fd = fds[0];
+    c->peer = fds[1];
+    pthread_mutex_init(&c->state.write_lock, NULL);
+    c->state.db_conn = db_connect(config.db_conninfo);
+    assert(c->state.db_conn != NULL);
+    return c;
+}
+
+static void client_close(test_client_t *c) {
+    db_disconnect(c->state.db_conn);
+    pthread_mutex_destroy(&c->state.write_lock);
+    close(c->state.fd);
+    close(c->peer);
+    free(c);
+}
+
+// Выполняет команду и возвращает всё, что сервер на неё ответил
+static const char *run(test_client_t *c, const char *format, ...) {
+    char cmd[4096];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(cmd, sizeof(cmd), format, args);
+    va_end(args);
+    process_command(&c->state, cmd);
+    ssize_t n = recv(c->peer, c->reply, sizeof(c->reply) - 1, MSG_DONTWAIT);
+    c->reply[n > 0 ? n : 0] = '\0';
+    return c->reply;
+}
+
+static bool starts_with(const char *text, const char *prefix) {
+    return strncmp(text, prefix, strlen(prefix)) == 0;
+}
+
+#define ASSERT_REPLY(client, prefix, ...) do { \
+    const char *reply_ = run(client, __VA_ARGS__); \
+    if (!starts_with(reply_, prefix)) { \
+        fprintf(stderr, "%s:%d: expected '%s', got '%s'\n", __FILE__, __LINE__, prefix, reply_); \
+        abort(); \
+    } \
+} while (0)
+
+static test_client_t *client_login(const char *name) {
+    test_client_t *c = client_open();
+    ASSERT_REPLY(c, "REGISTERED", "REGISTER %s password pub_%s", name, name);
+    ASSERT_REPLY(c, "AUTH_OK", "LOGIN %s password", name);
+    return c;
+}
+
+static int reply_id(const char *reply) {
+    return atoi(strchr(reply, ' ') + 1);
+}
+
+// Команды собираются из потока байтов независимо от того, как он порезан на части
+void test_command_framing(void) {
+    client_state_t state = {.fd = -1};
+    pthread_mutex_init(&state.write_lock, NULL);
+    const char *part1 = "EXI", *part2 = "T\nREGISTER";
+
+    assert(connection_receive(&state, part1, strlen(part1)));
+    assert(!state.closing && state.in_len == 3);
+    assert(connection_receive(&state, part2, strlen(part2)));
+    assert(state.closing);
+    connection_close(&state);
+
+    // Гость не может занять память сервера бесконечной строкой
+    client_state_t guest = {.fd = -1};
+    pthread_mutex_init(&guest.write_lock, NULL);
+    char *huge = calloc(1, MAX_GUEST_COMMAND + 1);
+    memset(huge, 'x', MAX_GUEST_COMMAND + 1);
+    assert(!connection_receive(&guest, huge, MAX_GUEST_COMMAND + 1));
+    free(huge);
+    connection_close(&guest);
+    printf("[OK] Command Framing\n");
+}
+
+void test_registration_rules(void) {
+    test_client_t *c = client_open();
+    ASSERT_REPLY(c, "AUTH_ERROR Invalid username", "REGISTER test:user password key");
+    ASSERT_REPLY(c, "AUTH_ERROR Password", "REGISTER test_user_spaces short key");
+    ASSERT_REPLY(c, "AUTH_ERROR Password", "REGISTER test_user_spaces bad%%0Apassword key");
+    ASSERT_REPLY(c, "AUTH_ERROR Public key", "REGISTER test_user_spaces password");
+
+    // Пробелы в пароле передаются как %20
+    ASSERT_REPLY(c, "REGISTERED", "REGISTER test_user_spaces my%%20long%%20pass key");
+    ASSERT_REPLY(c, "AUTH_ERROR Username already exists", "REGISTER test_user_spaces password key");
+    ASSERT_REPLY(c, "AUTH_ERROR", "LOGIN test_user_spaces");
+    ASSERT_REPLY(c, "AUTH_ERROR", "LOGIN test_user_spaces my");
+    ASSERT_REPLY(c, "AUTH_OK", "LOGIN test_user_spaces my%%20long%%20pass");
+    ASSERT_REPLY(c, "PUBLIC_KEY test_user_spaces key", "GET_PUBLIC_KEY test_user_spaces");
+
+    ASSERT_REPLY(c, "OK", "UPDATE_PROFILE DISPLAY_NAME \"Say %%22hi%%22\"");
+    assert(strstr(run(c, "GET_PROFILE"), "Say \\\"hi\\\"") != NULL);
+    client_close(c);
+    printf("[OK] Registration Rules\n");
+}
+
+void test_sessions(void) {
+    test_client_t *phone = client_login("test_user_session");
+    test_client_t *laptop = client_open();
+    char phone_token[SESSION_TOKEN_SIZE], laptop_token[SESSION_TOKEN_SIZE];
+    int uid;
+    strcpy(phone_token, phone->state.session);
+    assert(sscanf(run(laptop, "LOGIN test_user_session password"), "AUTH_OK %d %43s", &uid, laptop_token) == 2);
+    assert(strcmp(phone_token, laptop_token) != 0);
+
+    // Токен заменяет пароль при переподключении
+    test_client_t *again = client_open();
+    ASSERT_REPLY(again, "AUTH_ERROR", "RESUME wrong");
+    ASSERT_REPLY(again, "AUTH_ERROR", "RESUME");
+    ASSERT_REPLY(again, "AUTH_OK", "RESUME %s", laptop_token);
+    ASSERT_REPLY(again, "PROFILE", "GET_PROFILE");
+
+    // Смена пароля завершает остальные сессии
+    ASSERT_REPLY(phone, "PASSWORD_ERROR", "CHANGE_PASSWORD wrong new%%20password");
+    ASSERT_REPLY(phone, "PASSWORD_ERROR", "CHANGE_PASSWORD password");
+    ASSERT_REPLY(phone, "PASSWORD_CHANGED", "CHANGE_PASSWORD password new%%20password");
+    ASSERT_REPLY(again, "AUTH_ERROR", "RESUME %s", laptop_token);
+    ASSERT_REPLY(again, "AUTH_ERROR", "LOGIN test_user_session password");
+
+    // Выход отзывает токен и снимает вход с соединения
+    ASSERT_REPLY(phone, "LOGGED_OUT", "LOGOUT");
+    ASSERT_REPLY(phone, "ERROR Not authenticated", "GET_CHATS");
+    ASSERT_REPLY(phone, "AUTH_ERROR", "RESUME %s", phone_token);
+
+    client_close(phone);
+    client_close(laptop);
+    client_close(again);
+    printf("[OK] Sessions\n");
+}
+
+void test_group_key_rotation(void) {
+    test_client_t *alice = client_login("test_user_alice");
+    test_client_t *bob = client_login("test_user_bob");
+    test_client_t *carol = client_login("test_user_carol");
+
+    int group = reply_id(run(alice, "CREATE_GROUP Team"));
+    ASSERT_REPLY(alice, "OK", "ADD_GROUP_MEMBER %d test_user_alice 1 a1", group);
+    ASSERT_REPLY(alice, "OK", "ADD_GROUP_MEMBER %d test_user_bob 1 b1", group);
+    ASSERT_REPLY(alice, "OK", "ADD_GROUP_MEMBER %d test_user_carol 1 c1", group);
+    ASSERT_REPLY(alice, "ERROR", "ADD_GROUP_MEMBER %d test_user_carol 2 c2", group);
+
+    // Каждый видит только собственный ключ
+    const char *keys = run(bob, "GET_GROUP_KEYS %d", group);
+    assert(strstr(keys, "b1") && !strstr(keys, "a1") && !strstr(keys, "c1"));
+
+    // После удаления участника ключ устарел; новый должен достаться всем оставшимся
+    ASSERT_REPLY(alice, "OK", "REMOVE_GROUP_MEMBER %d test_user_carol", group);
+    assert(strstr(run(alice, "GET_GROUP_KEYS %d", group), "\"stale\" : true"));
+    ASSERT_REPLY(bob, "ERROR", "ROTATE_GROUP_KEY %d 2 test_user_alice a2 test_user_bob b2", group);
+    ASSERT_REPLY(alice, "ERROR", "ROTATE_GROUP_KEY %d 2 test_user_alice a2", group);
+    ASSERT_REPLY(alice, "ERROR", "ROTATE_GROUP_KEY %d 2 test_user_alice a2 test_user_alice b2", group);
+    ASSERT_REPLY(alice, "ERROR", "ROTATE_GROUP_KEY %d 2 test_user_alice a2 test_user_carol c2", group);
+    ASSERT_REPLY(alice, "ERROR", "ROTATE_GROUP_KEY %d 3 test_user_alice a2 test_user_bob b2", group);
+    ASSERT_REPLY(alice, "OK", "ROTATE_GROUP_KEY %d 2 test_user_alice a2 test_user_bob b2", group);
+
+    // Старая версия остаётся: ею зашифрованы прежние сообщения
+    keys = run(bob, "GET_GROUP_KEYS %d", group);
+    assert(strstr(keys, "b1") && strstr(keys, "b2") && strstr(keys, "\"stale\" : false"));
+
+    // Новая пара ключей у участника тоже требует смены группового ключа
+    ASSERT_REPLY(bob, "OK", "UPDATE_PUBLIC_KEY pub_test_user_bob");
+    assert(strstr(run(alice, "GET_GROUP_KEYS %d", group), "\"stale\" : false"));
+    ASSERT_REPLY(bob, "OK", "UPDATE_PUBLIC_KEY another");
+    assert(strstr(run(alice, "GET_GROUP_KEYS %d", group), "\"stale\" : true"));
+
+    // Когда уходит единственный администратор, его роль получает другой участник
+    ASSERT_REPLY(alice, "OK", "LEAVE_GROUP %d", group);
+    assert(strstr(run(bob, "GET_GROUP_KEYS %d", group), "\"role\" : \"admin\""));
+    ASSERT_REPLY(bob, "OK", "LEAVE_GROUP %d", group);
+
+    client_close(alice);
+    client_close(bob);
+    client_close(carol);
+    PGconn *conn = db_connect(config.db_conninfo);
+    PQclear(PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'"));
+    db_disconnect(conn);
+    printf("[OK] Group Key Rotation\n");
+}
+
+void test_access_control(void) {
+    PGconn *conn = db_connect(config.db_conninfo);
+    if (!conn) {
+        printf("[SKIP] Access control tests skipped (Could not connect to database)\n");
+        return;
+    }
+    PQclear(PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'"));
+
+    test_registration_rules();
+    test_sessions();
+    test_group_key_rotation();
+
+    test_client_t *alice = client_login("test_user_alice");
+    test_client_t *bob = client_login("test_user_bob");
+    test_client_t *mallory = client_login("test_user_mallory");
+    test_client_t *guest = client_open();
+
+    int msg = reply_id(run(alice, "SEND test_user_bob secret"));
+    int group = reply_id(run(alice, "CREATE_GROUP Team"));
+    assert(msg > 0 && group > 0);
+    ASSERT_REPLY(alice, "OK", "ADD_GROUP_MEMBER %d test_user_bob 1 sealed", group);
+
+    // Без входа доступны только REGISTER, LOGIN и EXIT; команды без аргументов не роняют сервер
+    ASSERT_REPLY(guest, "ERROR Not authenticated", "GROUP_HISTORY %d", group);
+    ASSERT_REPLY(guest, "ERROR Not authenticated", "GROUP_HISTORY");
+    ASSERT_REPLY(guest, "ERROR Not authenticated", "SEARCH_USERS test");
+    ASSERT_REPLY(alice, "ERROR Bad arguments", "GROUP_HISTORY");
+    ASSERT_REPLY(alice, "ERROR Bad arguments", "SEND_GROUP abc text");
+
+    // Посторонний не видит группу и не может в ней ничего менять
+    ASSERT_REPLY(mallory, "ERROR", "GROUP_HISTORY %d", group);
+    ASSERT_REPLY(mallory, "ERROR", "GET_GROUP_MEMBERS %d", group);
+    ASSERT_REPLY(mallory, "ERROR", "GET_GROUP_KEYS %d", group);
+    ASSERT_REPLY(mallory, "SEND_FAILED 7", "SEND_GROUP %d REF 7 spam", group);
+    ASSERT_REPLY(mallory, "ERROR", "UPDATE_GROUP %d NAME \"pwned\"", group);
+    ASSERT_REPLY(mallory, "ERROR", "ADD_GROUP_MEMBER %d test_user_mallory 1 sealed", group);
+    ASSERT_REPLY(mallory, "ERROR", "REMOVE_GROUP_MEMBER %d test_user_bob", group);
+    ASSERT_REPLY(mallory, "ERROR", "REACT %d x", msg);
+
+    // Обычный участник читает и пишет, но не управляет группой
+    ASSERT_REPLY(bob, "GROUP_HISTORY", "GROUP_HISTORY %d", group);
+    ASSERT_REPLY(bob, "GROUP_MESSAGE_SENT", "SEND_GROUP %d hello", group);
+    ASSERT_REPLY(bob, "ERROR", "UPDATE_GROUP %d NAME \"mine\"", group);
+    ASSERT_REPLY(bob, "OK", "REACT %d x", msg);
+
+    // Неудача не выдаётся за успех
+    ASSERT_REPLY(mallory, "ERROR", "EDIT_MESSAGE %d hacked", msg);
+    ASSERT_REPLY(alice, "SEND_FAILED 5", "SEND test_user_nobody REF 5 hi");
+    ASSERT_REPLY(alice, "SEND_FAILED 0", "SEND test_user_alice hi");
+
+    // Номер REF возвращается вместе с id сообщения, в историю он не попадает
+    int id, ref;
+    assert(sscanf(run(alice, "SEND test_user_bob REF 42 REPLY_TO %d second", msg), "SENT %d %d", &id, &ref) == 2);
+    assert(id > msg && ref == 42);
+    const char *history = run(bob, "HISTORY test_user_alice");
+    assert(strstr(history, "\"chat\" : \"test_user_alice\"") && strstr(history, "\"content\":\"second\""));
+
+    ASSERT_REPLY(mallory, "ERROR", "LEAVE_GROUP %d", group);
+
+    // Удалить сообщение может только автор, и содержимое после этого не отдаётся
+    ASSERT_REPLY(mallory, "ERROR", "DELETE_MESSAGE %d", msg);
+    ASSERT_REPLY(bob, "ERROR", "DELETE_MESSAGE %d", msg);
+    ASSERT_REPLY(alice, "OK", "DELETE_MESSAGE %d", msg);
+    assert(strstr(run(bob, "HISTORY test_user_alice"), "secret") == NULL);
+
+    // После удаления из группы доступ пропадает
+    ASSERT_REPLY(alice, "OK", "REMOVE_GROUP_MEMBER %d test_user_bob", group);
+    ASSERT_REPLY(bob, "ERROR", "GROUP_HISTORY %d", group);
+
+    client_close(alice);
+    client_close(bob);
+    client_close(mallory);
+    client_close(guest);
+    PQclear(PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'"));
+    db_disconnect(conn);
+    printf("[OK] Protocol Access Control\n");
 }
 
 /*
@@ -330,13 +592,14 @@ void test_full_database_logic() {
  * Последовательно запускает все тесты и выводит результат.
  */
 int main() {
+    assert(sodium_init() >= 0);
     printf("\nStarting Comprehensive Test Suite for Messenger Server\n\n");
 
     test_config_parser();
     test_config_defaults();
     test_config_missing();
     
-    test_base64_decoder();
+    test_avatar();
     
     test_logger();
     
@@ -346,7 +609,11 @@ int main() {
     
     test_protocol_parser();
     
+    test_command_framing();
+
     test_full_database_logic();
+
+    test_access_control();
 
     printf("\nAll tests completed successfully!\n\n");
     return 0;

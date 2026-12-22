@@ -3,6 +3,7 @@
 -- Architecture: Zero-Knowledge Server (End-to-End Encryption supported)
 
 -- Clean up existing tables to ensure a fresh start
+DROP TABLE IF EXISTS sessions CASCADE;
 DROP TABLE IF EXISTS group_keys CASCADE;
 DROP TABLE IF EXISTS user_keys CASCADE;
 DROP TABLE IF EXISTS reactions CASCADE;
@@ -30,6 +31,19 @@ COMMENT ON TABLE users IS 'Core user accounts table';
 COMMENT ON COLUMN users.password_hash IS 'Salted hash of the user password';
 COMMENT ON COLUMN users.avatar_url IS 'Path to user avatar image on the server';
 
+-- 1.1. SESSIONS
+-- Login tokens. The client keeps the token, the server only its hash.
+CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,           -- BLAKE2b hash of the token, hex
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+COMMENT ON TABLE sessions IS 'Active login sessions';
+
+CREATE INDEX idx_sessions_user ON sessions(user_id);
+
 -- 2. PRIVATE CHATS (Peer-to-Peer)
 -- Represents a direct chat between exactly two users
 CREATE TABLE private_chats (
@@ -46,8 +60,8 @@ CREATE TABLE private_chats (
 
 COMMENT ON TABLE private_chats IS 'Direct messaging rooms between two users';
 
--- Index for fast lookup when loading a user's chat list
-CREATE INDEX idx_private_chats_users ON private_chats(user1_id, user2_id);
+-- The UNIQUE constraint already covers lookups by user1_id; this one covers user2_id.
+CREATE INDEX idx_private_chats_user2 ON private_chats(user2_id);
 
 
 -- 3. GROUP CHATS
@@ -58,7 +72,9 @@ CREATE TABLE group_chats (
     owner_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, -- Creator/Admin
     created_at  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     description TEXT,
-    avatar_url  TEXT                                                     -- Path to group avatar
+    avatar_url  TEXT,                                                    -- Path to group avatar
+    key_version INTEGER NOT NULL DEFAULT 0,                              -- Current E2EE key version, 0 = no key yet
+    key_stale   BOOLEAN NOT NULL DEFAULT FALSE                           -- Members changed: an admin must rotate the key
 );
 
 COMMENT ON TABLE group_chats IS 'Multi-user chat rooms';
@@ -141,20 +157,20 @@ CREATE TABLE group_keys (
     group_id      INTEGER NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE,
     user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     encrypted_key TEXT NOT NULL, -- Base64 encoded symmetric group key, sealed for this specific user
-    PRIMARY KEY (group_id, user_id)
+    key_version   INTEGER NOT NULL, -- Old versions are kept so that members can still read old messages
+    PRIMARY KEY (group_id, user_id, key_version)
 );
 
-COMMENT ON TABLE group_keys IS 'Stores the group symmetric key uniquely encrypted for each group member';
+COMMENT ON TABLE group_keys IS 'Stores every version of the group symmetric key, encrypted for each member';
 
 
 -- 8. AUDIT LOG
 -- Tracks important server events for security and debugging purposes.
 CREATE TABLE audit_log (
     id          SERIAL PRIMARY KEY,
-    event_type  TEXT NOT NULL, -- e.g., 'user_login', 'group_created', 'message_deleted'
+    event_type  TEXT NOT NULL, -- e.g., 'user_login', 'login_failed', 'password_changed'
     user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    ip_address  INET,          -- Client IP Address
-    details     TEXT,          -- Additional text/JSON context
+    details     TEXT,          -- Additional text context
     created_at  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 

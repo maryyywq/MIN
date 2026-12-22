@@ -1,160 +1,108 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
-import { useSocket } from './SocketContext';
-import { useE2EE } from './E2EEContext';
-import { e2ee } from '@/services/e2ee';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { getServerUrl } from '@/lib/utils';
+import { cryptoReady, generateKeyPair } from '@/services/crypto';
+import { removeLegacySecrets, saveIdentity } from '@/services/keyStore';
+import { encodeArg, parseJson } from '@/utils/protocol';
+import { useSocket } from './SocketContext';
 
-interface User { id: number; username: string; displayName?: string; avatar?: string; }
+const TOKEN_KEY = 'session_token';
+
+interface User {
+  id: number;
+  username: string;
+  displayName?: string;
+  avatar?: string;
+}
 
 interface AuthContextValue {
   user: User | null;
-  login: (username: string, password: string, remember?: boolean) => Promise<void>;
+  /** Grows each time the server accepts us, including after a reconnect: a signal to refetch data. */
+  session: number;
+  /** A saved session is being resumed. */
+  isRestoring: boolean;
+  login: (username: string, password: string) => Promise<void>;
   register: (username: string, password: string) => Promise<void>;
   logout: () => void;
-  updateProfile: (data: { displayName?: string; avatar?: string }) => Promise<void>;
-  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
-  error: string | null;
-  clearError: () => void;
-  isNewUser: boolean;
-  clearNewUserFlag: () => void;
+  updateProfile: (data: { displayName: string; avatarData?: string }) => Promise<void>;
+  changePassword: (current: string, next: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [isNewUser, setIsNewUser] = useState(false);
-  const { send, on, off, isConnected } = useSocket();
-  const { generateKeys, hasKeys, publicKey } = useE2EE();
-  const autoLoginAttemptedRef = useRef(false);
+  const [session, setSession] = useState(0);
+  const [isRestoring, setIsRestoring] = useState(() => localStorage.getItem(TOKEN_KEY) !== null);
+  const { send, on, request, isConnected } = useSocket();
 
-  const applyProfileJson = (jsonStr: string) => {
-    try {
-      const profile = JSON.parse(jsonStr);
-      setUser(prev => prev ? { ...prev, displayName: profile.display_name, avatar: getServerUrl(profile.avatar_url) } : prev);
-    } catch (e) {}
-  };
+  const forgetUser = useCallback(() => {
+    localStorage.removeItem(TOKEN_KEY);
+    setUser(null);
+  }, []);
+
+  useEffect(() => removeLegacySecrets(), []);
+
+  useEffect(() => on('AUTH_OK', payload => {
+    const [id, token, ...username] = payload.split(' ');
+    localStorage.setItem(TOKEN_KEY, token);
+    setUser(prev => prev?.id === Number(id) ? prev : { id: Number(id), username: username.join(' ') });
+    setSession(n => n + 1);
+    setIsRestoring(false);
+    send('GET_PROFILE');
+  }), [on, send]);
+
+  useEffect(() => on('PROFILE', payload => {
+    const profile = parseJson<{ display_name: string | null; avatar_url: string | null }>(payload);
+    if (!profile) return;
+    setUser(prev => prev && {
+      ...prev,
+      displayName: profile.display_name ?? undefined,
+      avatar: getServerUrl(profile.avatar_url),
+    });
+  }), [on]);
 
   useEffect(() => {
-    if (!isConnected || autoLoginAttemptedRef.current) return;
-    const savedUsername = localStorage.getItem('saved_username');
-    const savedPassword = localStorage.getItem('saved_password');
-    if (savedUsername && savedPassword) {
-      autoLoginAttemptedRef.current = true;
-      login(savedUsername, savedPassword, true).catch(() => {
-        localStorage.removeItem('saved_username');
-        localStorage.removeItem('saved_password');
-      });
-    }
-  }, [isConnected]);
-
-  useEffect(() => {
-    const handleProfile = (payload: string) => { if (payload.startsWith('{')) applyProfileJson(payload); };
-    const handleBye = () => setUser(null);
-
-    on('PROFILE', handleProfile);
-    on('BYE', handleBye);
-
-    return () => { off('PROFILE', handleProfile); off('BYE', handleBye); };
-  }, [on, off]);
-
-  const login = (username: string, password: string, remember = true): Promise<void> => {
-    return new Promise((resolve, reject) => {
-      const handleOk = (payload: string) => {
-        if (/^\d+$/.test(payload)) {
-          const uid = parseInt(payload, 10);
-          setUser({ id: uid, username });
-          localStorage.setItem('current_user_id', uid.toString());
-          if (remember) {
-            localStorage.setItem('saved_username', username);
-            localStorage.setItem('saved_password', password);
-          }
-          send('GET_PROFILE');
-          e2ee.init().then(() => {
-            if (!e2ee.hasKeys()) {
-              const keys = e2ee.generateAndSaveKeyPair();
-              send(`UPDATE_PUBLIC_KEY ${keys.publicKey}`);
-            } else send(`UPDATE_PUBLIC_KEY ${e2ee.getPublicKey()}`);
-          });
-          cleanup();
-          resolve();
-        }
-      };
-
-      const handleError = (payload: string) => {
-        setError(payload);
-        cleanup();
-        reject(new Error(payload));
-      };
-
-      const cleanup = () => { off('OK', handleOk); off('ERROR', handleError); };
-
-      on('OK', handleOk);
-      on('ERROR', handleError);
-      send(`LOGIN ${username} ${password}`);
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (!isConnected || !token) return;
+    request(`RESUME ${token}`, 'AUTH_OK', 'AUTH_ERROR').catch((error: Error) => {
+      // On a timeout or a lost connection the token is still good: the next reconnect will use it.
+      if (error.message === 'Session expired') forgetUser();
+      setIsRestoring(false);
     });
-  };
+  }, [isConnected, request, forgetUser]);
 
-  const register = (username: string, password: string): Promise<void> => {
-    return new Promise(async (resolve, reject) => {
-      let pubKey = publicKey;
-      if (!hasKeys) { const keys = await generateKeys(); pubKey = keys.publicKey; }
+  const login = useCallback(async (username: string, password: string) => {
+    await request(`LOGIN ${username} ${encodeArg(password)}`, 'AUTH_OK', 'AUTH_ERROR');
+  }, [request]);
 
-      const handleOk = () => {
-        setIsNewUser(true);
-        cleanup();
-        login(username, password, false).then(resolve).catch(reject);
-      };
+  const register = useCallback(async (username: string, password: string) => {
+    await cryptoReady;
+    const keys = generateKeyPair();
+    await request(`REGISTER ${username} ${encodeArg(password)} ${keys.publicKey}`, 'REGISTERED', 'AUTH_ERROR');
+    // Only now: a failed attempt must not overwrite the key of an existing account with this name.
+    await saveIdentity(username, keys);
+    await login(username, password);
+  }, [request, login]);
 
-      const handleError = (payload: string) => {
-        setError(payload);
-        cleanup();
-        reject(new Error(payload));
-      };
+  const logout = useCallback(() => {
+    send('LOGOUT');
+    forgetUser();
+  }, [send, forgetUser]);
 
-      const cleanup = () => { off('OK', handleOk); off('ERROR', handleError); };
+  const updateProfile = useCallback(async ({ displayName, avatarData }: { displayName: string; avatarData?: string }) => {
+    const avatar = avatarData ? ` AVATAR "${avatarData}"` : '';
+    await request(`UPDATE_PROFILE DISPLAY_NAME "${encodeArg(displayName)}"${avatar}`, 'OK', 'ERROR');
+    send('GET_PROFILE');
+  }, [request, send]);
 
-      on('OK', handleOk);
-      on('ERROR', handleError);
-      send(`REGISTER ${username} ${password} ${pubKey}`);
-    });
-  };
+  const changePassword = useCallback(async (current: string, next: string) => {
+    await request(`CHANGE_PASSWORD ${encodeArg(current)} ${encodeArg(next)}`, 'PASSWORD_CHANGED', 'PASSWORD_ERROR');
+  }, [request]);
 
-  const logout = () => { 
-    localStorage.removeItem('saved_username');
-    localStorage.removeItem('saved_password');
-    localStorage.removeItem('current_user_id');
-    
-    const keysToRemove = [];
-    for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && (key.startsWith('plaintext_') || key.startsWith('meta_'))) {
-            keysToRemove.push(key);
-        }
-    }
-    keysToRemove.forEach(k => localStorage.removeItem(k));
-
-    send('LOGOUT'); 
-    setUser(null); 
-  };
-  
-  const updateProfile = async (data: { displayName?: string; avatar?: string }) => {
-    const parts = ['UPDATE_PROFILE'];
-    if (data.displayName) parts.push(`DISPLAY_NAME "${data.displayName}"`);
-    if (data.avatar) parts.push(`AVATAR "${data.avatar}"`);
-    send(parts.join(' '));
-  };
-
-  const changePassword = async (curr: string, next: string) => send(`CHANGE_PASSWORD ${curr} ${next}`);
-  const clearError = () => setError(null);
-  const clearNewUserFlag = () => setIsNewUser(false);
-
-  return (
-    <AuthContext.Provider value={{ user, login, register, logout, updateProfile, changePassword, error, clearError, isNewUser, clearNewUserFlag }}>
-      {children}
-    </AuthContext.Provider>
-  );
+  const value = useMemo(
+    () => ({ user, session, isRestoring, login, register, logout, updateProfile, changePassword }),
+    [user, session, isRestoring, login, register, logout, updateProfile, changePassword]);
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };
 
 export const useAuth = () => {

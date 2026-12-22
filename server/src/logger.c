@@ -1,77 +1,43 @@
-#include <stdio.h>      // для работы с файлами (fopen, fprintf, fflush, fclose)
-#include <stdarg.h>     // для обработки переменного количества аргументов (va_list, va_start, va_end)
-#include <time.h>       // для получения текущего времени и форматирования (time, localtime, strftime)
-#include <pthread.h>    // для использования мьютекса (потокобезопасность)
-#include "logger.h"     // собственный заголовочный файл с объявлениями функций
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <time.h>
 
-/* Указатель на открытый файл лога (изначально NULL — файл не открыт) */
+#include "logger.h"
+
 static FILE *log_file = NULL;
-
-/* Мьютекс для обеспечения потокобезопасной записи в файл лога.
- * Инициализируется статически значениями по умолчанию. */
 static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-/*
- * Инициализирует систему логирования.
- * Открывает (или создаёт) файл с именем filename в режиме добавления ("a").
- * Если открыть не удалось, выводит сообщение об ошибке в stderr через perror.
- */
 void logger_init(const char *filename) {
-    // Открываем файл для дозаписи (если файла нет, он будет создан)
-    log_file = fopen(filename, "a");
-    if (!log_file) {
-        // Если fopen вернул NULL, сообщаем об ошибке (например, нет прав на запись)
-        perror("Failed to open log file");
-    }
-}
-
-/*
- * Записывает форматированное сообщение в лог-файл.
- * Автоматически добавляет в начало строки временную метку в формате [ГГГГ-ММ-ДД ЧЧ:ММ:СС].
- * Функция потокобезопасна: используется мьютекс для исключения одновременной записи из разных потоков.
- */
-void logger_write(const char *format, ...) { //logger_write("User %s connected", username);
-    // Если лог-файл не открыт (log_file == NULL), ничего не делаем
-    if (!log_file) return;
-    
-    // Блокируем мьютекс — другие потоки будут ждать, пока мы не закончим запись
     pthread_mutex_lock(&log_mutex);
-    
-    // Получаем текущее время в секундах 
-    time_t now = time(NULL);
-    // Преобразуем в локальное время (год, месяц, день, час, минута, секунда)
-    struct tm *tm_info = localtime(&now);
-    // Буфер для строки с временной меткой
-    char time_buf[64];
-    // Форматируем время в строку: "2025-05-10 15:30:45"
-    strftime(time_buf, sizeof(time_buf), "%Y-%m-%d %H:%M:%S", tm_info);
-    
-    // Записываем временную метку в квадратных скобках
-    fprintf(log_file, "[%s] ", time_buf);
-    
-    // Обрабатываем переменное количество аргументов (аналогично printf)
-    va_list args;
-    va_start(args, format);          // инициализируем список аргументов
-    vfprintf(log_file, format, args); // форматированный вывод в файл
-    va_end(args);                    // завершаем работу со списком
-    
-    // Добавляем символ перевода строки в конец сообщения
-    fprintf(log_file, "\n");
-    
-    // Немедленно сбрасываем буфер на диск — гарантирует сохранность лога даже при падении сервера
-    fflush(log_file);
-    
-    // Освобождаем мьютекс — другие потоки могут теперь писать в лог
+    log_file = fopen(filename, "a");
+    if (!log_file) perror("Failed to open log file");
     pthread_mutex_unlock(&log_mutex);
 }
 
-/*
- * Закрывает лог-файл и освобождает ресурсы.
- * После вызова функции дальнейшие вызовы logger_write не будут ничего записывать.
- */
-void logger_close(void) {
+void logger_write(const char *format, ...) {
+    pthread_mutex_lock(&log_mutex);
     if (log_file) {
-        fclose(log_file);   // закрываем файл
-        log_file = NULL;    // обнуляем указатель, чтобы предотвратить повторное закрытие
+        time_t now = time(NULL);
+        struct tm tm;
+        char timestamp[32];
+        strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", localtime_r(&now, &tm));
+        fprintf(log_file, "[%s] ", timestamp);
+
+        va_list args;
+        va_start(args, format);
+        vfprintf(log_file, format, args);
+        va_end(args);
+
+        fputc('\n', log_file);
+        fflush(log_file);   /* чтобы записи не пропали при аварийном завершении */
     }
+    pthread_mutex_unlock(&log_mutex);
+}
+
+void logger_close(void) {
+    pthread_mutex_lock(&log_mutex);
+    if (log_file) fclose(log_file);
+    log_file = NULL;
+    pthread_mutex_unlock(&log_mutex);
 }
