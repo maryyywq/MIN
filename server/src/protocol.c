@@ -658,7 +658,7 @@ void process_command(client_state_t *state, char *cmd) {
     // 20. ОБНОВИТЬ ПУБЛИЧНЫЙ КЛЮЧ (E2E)
     else if (strcmp(token, "UPDATE_PUBLIC_KEY") == 0) {
         char *k = strtok_r(NULL, "", &saveptr);
-        if (k && db_update_public_key(state->db_conn, state->user_id, k)) {
+        if (k && db_save_public_key(state->db_conn, state->user_id, k)) {
             send_response(state, "OK", "Key updated");
         }
     }

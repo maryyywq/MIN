@@ -233,7 +233,7 @@ void test_full_database_logic() {
     }
 
     // Очищаем таблицу пользователей от предыдущих тестовых записей
-    PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'");
+    PQclear(PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'"));
 
     // --- Регистрация и аутентификация ---
     bool reg1 = db_register_user(conn, "test_user_A", "pass123", "pub_key_A");
@@ -262,7 +262,7 @@ void test_full_database_logic() {
     assert(strcmp(key_A, "pub_key_A") == 0);
     free(key_A);
 
-    bool key_update = db_update_public_key(conn, uid_B, "new_pub_key_B");
+    bool key_update = db_save_public_key(conn, uid_B, "new_pub_key_B");
     assert(key_update == true);
 
     // --- Личные сообщения и история ---
@@ -319,7 +319,7 @@ void test_full_database_logic() {
     assert(deleted == true);
 
     // Полная очистка тестовых данных (каскадом удалятся сообщения, ключи, участники групп)
-    PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'");
+    PQclear(PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'"));
 
     db_disconnect(conn);
     printf("[OK] Comprehensive Database Logic (Auth, P2P, Groups, E2E Keys, Reactions)\n");
