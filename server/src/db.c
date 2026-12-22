@@ -85,15 +85,30 @@ void db_disconnect(PGconn *conn) {
 
 /* ---------- Пользователи и пароли ---------- */
 
+/*
+ * crypt() хранит результат в общем статическом буфере, а команды выполняются в нескольких потоках,
+ * поэтому нужна crypt_r(). Структура crypt_data занимает 32 КБ, держим её в куче.
+ */
+static char *bcrypt(const char *password, const char *setting) {
+    struct crypt_data *data = calloc(1, sizeof(*data));
+    if (!data) return NULL;
+    char *hash = crypt_r(password, setting, data);
+    char *copy = hash && hash[0] != '*' ? strdup(hash) : NULL;
+    free(data);
+    return copy;
+}
+
 static char *hash_password(const char *password) {
-    char *salt = crypt_gensalt(BCRYPT_PREFIX, BCRYPT_COST, NULL, 0);
-    char *hash = salt ? crypt(password, salt) : NULL;
-    return hash && hash[0] != '*' ? strdup(hash) : NULL;
+    char salt[CRYPT_GENSALT_OUTPUT_SIZE];
+    if (!crypt_gensalt_rn(BCRYPT_PREFIX, BCRYPT_COST, NULL, 0, salt, sizeof(salt))) return NULL;
+    return bcrypt(password, salt);
 }
 
 static bool password_matches(const char *password, const char *stored_hash) {
-    char *hash = crypt(password, stored_hash);
-    return hash && hash[0] != '*' && strcmp(hash, stored_hash) == 0;
+    char *hash = bcrypt(password, stored_hash);
+    bool ok = hash && strcmp(hash, stored_hash) == 0;
+    free(hash);
+    return ok;
 }
 
 bool db_register_user(PGconn *conn, const char *login, const char *password, const char *public_key) {
