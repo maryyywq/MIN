@@ -300,7 +300,7 @@ void test_full_database_logic() {
     assert(remove_member == true);
 
     // --- Удаление сообщения (soft delete) ---
-    bool deleted = db_delete_message_any(conn, msg_id_1);
+    bool deleted = db_delete_message(conn, msg_id_1, uid_A);
     assert(deleted == true);
 
     // Полная очистка тестовых данных (каскадом удалятся сообщения, ключи, участники групп)
@@ -415,6 +415,12 @@ void test_access_control(void) {
     ASSERT_REPLY(bob, "GROUP_MESSAGE_SENT", "SEND_GROUP %d hello", group);
     ASSERT_REPLY(bob, "ERROR", "UPDATE_GROUP %d NAME \"mine\"", group);
     ASSERT_REPLY(bob, "OK", "REACT %d x", msg);
+
+    // Удалить сообщение может только автор, и содержимое после этого не отдаётся
+    ASSERT_REPLY(mallory, "ERROR", "DELETE_MESSAGE %d", msg);
+    ASSERT_REPLY(bob, "ERROR", "DELETE_MESSAGE %d", msg);
+    ASSERT_REPLY(alice, "OK", "DELETE_MESSAGE %d", msg);
+    assert(strstr(run(bob, "HISTORY test_user_alice"), "secret") == NULL);
 
     // После удаления из группы доступ пропадает
     ASSERT_REPLY(alice, "OK", "REMOVE_GROUP_MEMBER %d test_user_bob", group);

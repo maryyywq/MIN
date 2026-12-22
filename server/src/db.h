@@ -45,7 +45,7 @@ bool db_can_access_message(PGconn *conn, int message_id, int user_id);
 /* Участники чата, которому принадлежит сообщение, кроме exclude_user_id */
 id_list_t db_get_message_audience(PGconn *conn, int message_id, int exclude_user_id);
 bool db_edit_message(PGconn *conn, int message_id, int sender_id, const char *new_content);
-bool db_delete_message_any(PGconn *conn, int message_id);
+bool db_delete_message(PGconn *conn, int message_id, int sender_id);
 bool db_toggle_reaction(PGconn *conn, int message_id, int user_id, const char *emoji);
 
 /* Группы */

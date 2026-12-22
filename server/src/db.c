@@ -310,10 +310,13 @@ bool db_edit_message(PGconn *conn, int message_id, int sender_id, const char *ne
         "WHERE id = $1 AND sender_id = $2 AND deleted = FALSE", 3, params) >= 0;
 }
 
-bool db_delete_message_any(PGconn *conn, int message_id) {
-    int_text_t mid;
-    const char *params[] = {int_text(&mid, message_id)};
-    return run_command(conn, __func__, "UPDATE messages SET deleted = TRUE WHERE id = $1", 1, params) >= 0;
+/* Строка остаётся ради ответов на сообщение, но содержимое стирается. */
+bool db_delete_message(PGconn *conn, int message_id, int sender_id) {
+    int_text_t mid, sid;
+    const char *params[] = {int_text(&mid, message_id), int_text(&sid, sender_id)};
+    return run_command(conn, __func__,
+        "UPDATE messages SET deleted = TRUE, content = '' "
+        "WHERE id = $1 AND sender_id = $2 AND deleted = FALSE", 2, params) == 1;
 }
 
 bool db_toggle_reaction(PGconn *conn, int message_id, int user_id, const char *emoji) {

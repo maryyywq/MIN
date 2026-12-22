@@ -264,7 +264,7 @@ static void cmd_edit_message(client_state_t *state, char *args) {
 static void cmd_delete_message(client_state_t *state, char *args) {
     int message_id = next_id(&args);
     if (!message_id) return bad_arguments(state);
-    if (db_delete_message_any(state->db_conn, message_id)) {
+    if (db_delete_message(state->db_conn, message_id, state->user_id)) {
         send_response(state, "OK", "Deleted");
         broadcast_message_update(state, message_id);
     } else {
