@@ -1,31 +1,12 @@
-import React, { createContext, useContext, useCallback } from 'react';
-import { useWebSocket, type MessageHandler } from '../hooks/useWebSocket';
+import React, { createContext, useContext } from 'react';
 import { config } from '@/config';
+import { useWebSocket } from '@/hooks/useWebSocket';
 
-const WS_URL = config.WS_URL;
+const SocketContext = createContext<ReturnType<typeof useWebSocket> | null>(null);
 
-interface SocketContextValue {
-  isConnected: boolean;
-  send: (msg: string) => void;
-  on: (status: string, handler: MessageHandler) => void;
-  off: (status: string, handler?: MessageHandler) => void; 
-}
-
-const SocketContext = createContext<SocketContextValue | null>(null);
-
-export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isConnected, send, addHandler, removeHandler } = useWebSocket(WS_URL);
-
-  const on = useCallback((status: string, handler: MessageHandler) => {
-    addHandler(status, handler);
-  }, [addHandler]);
-
-  const off = useCallback((status: string, handler?: MessageHandler) => {
-    removeHandler(status, handler);
-  }, [removeHandler]);
-
-  return <SocketContext.Provider value={{ isConnected, send, on, off }}>{children}</SocketContext.Provider>;
-};
+export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <SocketContext.Provider value={useWebSocket(config.WS_URL)}>{children}</SocketContext.Provider>
+);
 
 export const useSocket = () => {
   const ctx = useContext(SocketContext);
