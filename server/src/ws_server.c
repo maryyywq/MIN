@@ -125,7 +125,9 @@ static int callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *
             return 0;
 
         default:
-            return 0;
+            /* HTTP-запросы аватаров: завершает запрос после отдачи файла, чтобы соединение можно было
+             * использовать повторно. Без этого браузер получает обрезанные картинки. */
+            return lws_callback_http_dummy(wsi, reason, user, in, len);
     }
 }
 
@@ -141,6 +143,8 @@ static const struct lws_http_mount uploads_mount = {
     .mountpoint_len = 8,
     .origin = "./uploads",
     .origin_protocol = LWSMPRO_FILE,
+    .cache_max_age = 7 * 24 * 60 * 60,  /* новый аватар получает новый URL (?v=...) */
+    .cache_reusable = 1,
 };
 
 void *ws_server_thread(void *arg) {
