@@ -41,7 +41,7 @@ int main(int argc, char *argv[]) {
     logger_write("=== Messenger Server Starting (TCP %d, WSS %d, %d threads) ===",
                  config.port, config.ws_port, config.thread_pool_size);
 
-    int server_fd = server_init(config.port, config.max_clients);
+    int server_fd = server_init(config.tcp_address, config.port, config.max_clients);
     if (server_fd < 0 || !thread_pool_init(config.thread_pool_size, config.max_clients, handle_client)) {
         fprintf(stderr, "Failed to start TCP server, see %s\n", config.log_file);
         return EXIT_FAILURE;

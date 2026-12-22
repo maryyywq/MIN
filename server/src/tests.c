@@ -142,7 +142,7 @@ void test_logger() {
  */
 void test_server_init() {
     int port = 45678;                     // любой свободный порт
-    int fd = server_init(port, 10);
+    int fd = server_init("127.0.0.1", port, 10);
     assert(fd > 0);
     close(fd);                           // закрываем
     printf("[OK] TCP Socket Initialization\n");

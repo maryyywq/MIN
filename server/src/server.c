@@ -13,7 +13,7 @@
 
 #define POLL_INTERVAL_MS 500
 
-int server_init(int port, int backlog) {
+int server_init(const char *address, int port, int backlog) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         logger_write("socket() failed: %s", strerror(errno));
@@ -25,9 +25,13 @@ int server_init(int port, int backlog) {
 
     struct sockaddr_in addr = {
         .sin_family = AF_INET,
-        .sin_addr.s_addr = htonl(INADDR_ANY),
         .sin_port = htons(port),
     };
+    if (inet_pton(AF_INET, address, &addr.sin_addr) != 1) {
+        logger_write("Invalid tcp_address: %s", address);
+        close(fd);
+        return -1;
+    }
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(fd, backlog) < 0) {
         logger_write("Cannot listen on port %d: %s", port, strerror(errno));
         close(fd);

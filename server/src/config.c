@@ -38,6 +38,7 @@ bool config_load(const char *filename, server_config_t *cfg) {
 
     // Устанавливаем безопасные значения по умолчанию (fallback)
     cfg->port = 8080;
+    strcpy(cfg->tcp_address, "127.0.0.1");
     cfg->ws_port = 8081;
     cfg->thread_pool_size = 10;
     cfg->max_clients = 100;
@@ -79,6 +80,8 @@ bool config_load(const char *filename, server_config_t *cfg) {
             strncpy(cfg->db_conninfo, value, sizeof(cfg->db_conninfo) - 1);
             // Принудительно добавляем завершающий нуль (strncpy не делает этого, если строка длиннее буфера)
             cfg->db_conninfo[sizeof(cfg->db_conninfo) - 1] = '\0';
+        } else if (strcmp(key, "tcp_address") == 0) {
+            snprintf(cfg->tcp_address, sizeof(cfg->tcp_address), "%s", value);
         } else if (strcmp(key, "log_file") == 0) {
             strncpy(cfg->log_file, value, sizeof(cfg->log_file) - 1);
             cfg->log_file[sizeof(cfg->log_file) - 1] = '\0';
