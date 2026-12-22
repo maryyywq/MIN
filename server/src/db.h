@@ -41,6 +41,7 @@ int db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const
 char *db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit);
 
 /* Действия с сообщениями */
+bool db_can_access_message(PGconn *conn, int message_id, int user_id);
 /* Участники чата, которому принадлежит сообщение, кроме exclude_user_id */
 id_list_t db_get_message_audience(PGconn *conn, int message_id, int exclude_user_id);
 bool db_edit_message(PGconn *conn, int message_id, int sender_id, const char *new_content);

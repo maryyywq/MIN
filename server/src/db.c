@@ -242,7 +242,9 @@ static int save_message(PGconn *conn, const char *chat_type, int chat_id, int se
     };
     return fetch_int(conn, __func__,
         "INSERT INTO messages (chat_type, chat_id, sender_id, content, reply_to_id) "
-        "VALUES ($1, $2, $3, $4, $5) RETURNING id", 5, params);
+        "VALUES ($1, $2, $3, $4, "
+        /* Ответить можно только на сообщение из этого же чата */
+        "(SELECT id FROM messages WHERE id = $5 AND chat_type = $1 AND chat_id = $2)) RETURNING id", 5, params);
 }
 
 int db_save_private_message(PGconn *conn, int sender_id, int recipient_id, const char *content, int reply_to_id) {
@@ -268,6 +270,18 @@ char *db_get_private_history(PGconn *conn, int user1_id, int user2_id, int limit
 }
 
 /* ---------- Действия с сообщениями ---------- */
+
+/* Участвует ли пользователь в чате, которому принадлежит сообщение. */
+bool db_can_access_message(PGconn *conn, int message_id, int user_id) {
+    int_text_t mid, uid;
+    const char *params[] = {int_text(&mid, message_id), int_text(&uid, user_id)};
+    return fetch_int(conn, __func__,
+        "SELECT 1 FROM messages m WHERE m.id = $1 AND NOT m.deleted AND ("
+        "  (m.chat_type = 'private' AND EXISTS (SELECT 1 FROM private_chats pc"
+        "     WHERE pc.id = m.chat_id AND $2 IN (pc.user1_id, pc.user2_id)))"
+        "  OR (m.chat_type = 'group' AND EXISTS (SELECT 1 FROM group_members gm"
+        "     WHERE gm.group_id = m.chat_id AND gm.user_id = $2)))", 2, params) == 1;
+}
 
 id_list_t db_get_message_audience(PGconn *conn, int message_id, int exclude_user_id) {
     int_text_t mid, uid;

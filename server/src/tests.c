@@ -5,7 +5,8 @@
 #include <stdio.h>      
 #include <stdlib.h>     
 #include <string.h>     
-#include <assert.h>     
+#include <assert.h>
+#include <stdarg.h>     
 #include <unistd.h>    
 #include <stdbool.h>    
 #include <sys/socket.h>
@@ -309,6 +310,125 @@ void test_full_database_logic() {
     printf("[OK] Comprehensive Database Logic (Auth, P2P, Groups, E2E Keys, Reactions)\n");
 }
 
+// ========== 7. ПРАВА ДОСТУПА В КОМАНДАХ ПРОТОКОЛА ==========
+
+// Клиент, подключённый к process_command через пару сокетов: ответы читаются с другого конца
+typedef struct {
+    client_state_t state;
+    int peer;
+    char reply[8192];
+} test_client_t;
+
+static test_client_t *client_open(void) {
+    test_client_t *c = calloc(1, sizeof(*c));
+    int fds[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    c->state.fd = fds[0];
+    c->peer = fds[1];
+    pthread_mutex_init(&c->state.write_lock, NULL);
+    c->state.db_conn = db_connect(config.db_conninfo);
+    assert(c->state.db_conn != NULL);
+    return c;
+}
+
+static void client_close(test_client_t *c) {
+    db_disconnect(c->state.db_conn);
+    pthread_mutex_destroy(&c->state.write_lock);
+    close(c->state.fd);
+    close(c->peer);
+    free(c);
+}
+
+// Выполняет команду и возвращает всё, что сервер на неё ответил
+static const char *run(test_client_t *c, const char *format, ...) {
+    char cmd[4096];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(cmd, sizeof(cmd), format, args);
+    va_end(args);
+    process_command(&c->state, cmd);
+    ssize_t n = recv(c->peer, c->reply, sizeof(c->reply) - 1, MSG_DONTWAIT);
+    c->reply[n > 0 ? n : 0] = '\0';
+    return c->reply;
+}
+
+static bool starts_with(const char *text, const char *prefix) {
+    return strncmp(text, prefix, strlen(prefix)) == 0;
+}
+
+#define ASSERT_REPLY(client, prefix, ...) do { \
+    const char *reply_ = run(client, __VA_ARGS__); \
+    if (!starts_with(reply_, prefix)) { \
+        fprintf(stderr, "%s:%d: expected '%s', got '%s'\n", __FILE__, __LINE__, prefix, reply_); \
+        abort(); \
+    } \
+} while (0)
+
+static test_client_t *client_login(const char *name) {
+    test_client_t *c = client_open();
+    ASSERT_REPLY(c, "OK", "REGISTER %s password pub_%s", name, name);
+    ASSERT_REPLY(c, "OK", "LOGIN %s password", name);
+    return c;
+}
+
+static int reply_id(const char *reply) {
+    return atoi(strchr(reply, ' ') + 1);
+}
+
+void test_access_control(void) {
+    PGconn *conn = db_connect(config.db_conninfo);
+    if (!conn) {
+        printf("[SKIP] Access control tests skipped (Could not connect to database)\n");
+        return;
+    }
+    PQclear(PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'"));
+
+    test_client_t *alice = client_login("test_user_alice");
+    test_client_t *bob = client_login("test_user_bob");
+    test_client_t *mallory = client_login("test_user_mallory");
+    test_client_t *guest = client_open();
+
+    int msg = reply_id(run(alice, "SEND test_user_bob secret"));
+    int group = reply_id(run(alice, "CREATE_GROUP Team"));
+    assert(msg > 0 && group > 0);
+    ASSERT_REPLY(alice, "OK", "ADD_GROUP_MEMBER %d test_user_bob sealed", group);
+
+    // Без входа доступны только REGISTER, LOGIN и EXIT; команды без аргументов не роняют сервер
+    ASSERT_REPLY(guest, "ERROR Not authenticated", "GROUP_HISTORY %d", group);
+    ASSERT_REPLY(guest, "ERROR Not authenticated", "GROUP_HISTORY");
+    ASSERT_REPLY(guest, "ERROR Not authenticated", "SEARCH_USERS test");
+    ASSERT_REPLY(alice, "ERROR Bad arguments", "GROUP_HISTORY");
+    ASSERT_REPLY(alice, "ERROR Bad arguments", "SEND_GROUP abc text");
+
+    // Посторонний не видит группу и не может в ней ничего менять
+    ASSERT_REPLY(mallory, "ERROR", "GROUP_HISTORY %d", group);
+    ASSERT_REPLY(mallory, "ERROR", "GET_GROUP_MEMBERS %d", group);
+    ASSERT_REPLY(mallory, "ERROR", "GET_GROUP_KEYS %d", group);
+    ASSERT_REPLY(mallory, "ERROR", "SEND_GROUP %d spam", group);
+    ASSERT_REPLY(mallory, "ERROR", "UPDATE_GROUP %d NAME \"pwned\"", group);
+    ASSERT_REPLY(mallory, "ERROR", "ADD_GROUP_MEMBER %d test_user_mallory sealed", group);
+    ASSERT_REPLY(mallory, "ERROR", "REMOVE_GROUP_MEMBER %d test_user_bob", group);
+    ASSERT_REPLY(mallory, "ERROR", "REACT %d x", msg);
+
+    // Обычный участник читает и пишет, но не управляет группой
+    ASSERT_REPLY(bob, "GROUP_HISTORY", "GROUP_HISTORY %d", group);
+    ASSERT_REPLY(bob, "GROUP_MESSAGE_SENT", "SEND_GROUP %d hello", group);
+    ASSERT_REPLY(bob, "ERROR", "UPDATE_GROUP %d NAME \"mine\"", group);
+    ASSERT_REPLY(bob, "OK", "REACT %d x", msg);
+
+    // После удаления из группы доступ пропадает
+    ASSERT_REPLY(alice, "OK", "REMOVE_GROUP_MEMBER %d test_user_bob", group);
+    ASSERT_REPLY(bob, "ERROR", "GROUP_HISTORY %d", group);
+
+    client_close(alice);
+    client_close(bob);
+    client_close(mallory);
+    client_close(guest);
+    PQclear(PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'"));
+    db_disconnect(conn);
+    printf("[OK] Protocol Access Control\n");
+}
+
 /*
  * Главная функция тестового комплекса.
  * Последовательно запускает все тесты и выводит результат.
@@ -331,6 +451,8 @@ int main() {
     test_protocol_parser();
     
     test_full_database_logic();
+
+    test_access_control();
 
     printf("\nAll tests completed successfully!\n\n");
     return 0;

@@ -276,7 +276,8 @@ static void cmd_react(client_state_t *state, char *args) {
     int message_id = next_id(&args);
     char *emoji = next_word(&args);
     if (!message_id || !emoji) return bad_arguments(state);
-    if (db_toggle_reaction(state->db_conn, message_id, state->user_id, emoji)) {
+    if (db_can_access_message(state->db_conn, message_id, state->user_id)
+        && db_toggle_reaction(state->db_conn, message_id, state->user_id, emoji)) {
         send_response(state, "OK", "Reaction updated");
         broadcast_message_update(state, message_id);
     } else {
@@ -286,11 +287,13 @@ static void cmd_react(client_state_t *state, char *args) {
 
 /* ---------- Группы ---------- */
 
-static bool is_group_admin(client_state_t *state, int group_id) {
+/* Проверяет роль в группе; если прав не хватает, сам отвечает ошибкой. */
+static bool require_role(client_state_t *state, int group_id, bool admin) {
     char *role = db_get_user_role_in_group(state->db_conn, group_id, state->user_id);
-    bool admin = role && strcmp(role, "admin") == 0;
+    bool allowed = role && (!admin || strcmp(role, "admin") == 0);
+    if (!allowed) send_response(state, "ERROR", role ? "Only admins can do this" : "Not a group member");
     free(role);
-    return admin;
+    return allowed;
 }
 
 static void cmd_create_group(client_state_t *state, char *args) {
@@ -307,6 +310,7 @@ static void cmd_create_group(client_state_t *state, char *args) {
 static void cmd_update_group(client_state_t *state, char *args) {
     int group_id = next_id(&args);
     if (!group_id) return bad_arguments(state);
+    if (!require_role(state, group_id, true)) return;
 
     char *name = NULL, *avatar = NULL;
     parse_name_and_avatar(args, "NAME", &name, &avatar);
@@ -324,6 +328,7 @@ static void cmd_update_group(client_state_t *state, char *args) {
 static void cmd_send_group(client_state_t *state, char *args) {
     int group_id = next_id(&args);
     if (!group_id) return bad_arguments(state);
+    if (!require_role(state, group_id, false)) return;
     int reply_id = take_reply_id(&args);
     int message_id = db_save_group_message(state->db_conn, group_id, state->user_id, args, reply_id);
     if (message_id == 0) {
@@ -340,18 +345,21 @@ static void cmd_send_group(client_state_t *state, char *args) {
 static void cmd_group_history(client_state_t *state, char *args) {
     int group_id = next_id(&args);
     if (!group_id) return bad_arguments(state);
+    if (!require_role(state, group_id, false)) return;
     send_json(state, "GROUP_HISTORY", db_get_group_history(state->db_conn, group_id, HISTORY_LIMIT));
 }
 
 static void cmd_get_group_members(client_state_t *state, char *args) {
     int group_id = next_id(&args);
     if (!group_id) return bad_arguments(state);
+    if (!require_role(state, group_id, false)) return;
     send_json(state, "GROUP_MEMBERS", db_get_group_members(state->db_conn, group_id));
 }
 
 static void cmd_get_group_keys(client_state_t *state, char *args) {
     int group_id = next_id(&args);
     if (!group_id) return bad_arguments(state);
+    if (!require_role(state, group_id, false)) return;
     send_json(state, "GROUP_KEYS", db_get_group_keys(state->db_conn, group_id));
 }
 
@@ -360,10 +368,7 @@ static void cmd_add_group_member(client_state_t *state, char *args) {
     char *login = next_word(&args);
     char *sealed_key = next_word(&args);
     if (!group_id || !login || !sealed_key) return bad_arguments(state);
-    if (!is_group_admin(state, group_id)) {
-        send_response(state, "ERROR", "Only admins can add members");
-        return;
-    }
+    if (!require_role(state, group_id, true)) return;
 
     int user_id = db_get_user_id(state->db_conn, login);
     if (user_id == 0 || !db_add_group_member_with_key(state->db_conn, group_id, user_id, sealed_key)) {
@@ -393,10 +398,7 @@ static void cmd_remove_group_member(client_state_t *state, char *args) {
     int group_id = next_id(&args);
     int user_id = db_get_user_id(state->db_conn, next_word(&args));
     if (!group_id || !user_id) return bad_arguments(state);
-    if (user_id != state->user_id && !is_group_admin(state, group_id)) {
-        send_response(state, "ERROR", "Only admins can remove members");
-        return;
-    }
+    if (user_id != state->user_id && !require_role(state, group_id, true)) return;
     remove_member(state, group_id, user_id);
 }
 
