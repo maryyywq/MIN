@@ -1,54 +1,26 @@
 #ifndef WS_SERVER_H
-// Защита от двойного включения. Если WS_SERVER_H не определён, определяем его и продолжаем.
 #define WS_SERVER_H
 
-#include <libwebsockets.h>
-// Подключаем заголовочный файл libwebsockets, содержащий типы и функции для WebSocket (struct lws, lws_create_context, lws_write и т.д.)
+#include <stdbool.h>
+
+#include "connection.h"
+
+/* Поток WebSocket-сервера (WSS) и раздачи аватаров; работает, пока server_running. */
+void *ws_server_thread(void *arg);
+
+/* Будит поток сервера, чтобы он заметил сброшенный server_running. */
+void ws_server_stop(void);
+
+/* Просит libwebsockets вызвать событие writable. Можно вызывать из любого потока. */
+void ws_request_write(client_state_t *state);
 
 /*
- * Точка входа для выделенного потока WebSocket-сервера.
- * Инициализирует контекст Libwebsockets, настраивает SSL/TLS
- * и запускает главный цикл обработки событий для управления реальными соединениями.
- * Параметр arg — не используется (можно передать NULL).
+ * Реестр вошедших WebSocket-клиентов. У пользователя может быть несколько соединений
+ * (вкладки, устройства): уведомления получают все.
  */
-void* ws_server_thread(void *arg);
-
-/*
- * Инициализирует потокобезопасный реестр активных пользователей.
- * Должна быть вызвана до того, как WebSocket-сервер начнёт принимать подключения.
- */
-void init_active_users(void);
-
-/*
- * Регистрирует аутентифицированного пользователя в списке активных.
- * Сопоставляет его ID в базе данных с текущим экземпляром соединения Libwebsockets.
- * Параметры:
- *   user_id — идентификатор пользователя в БД,
- *   wsi     — указатель на структуру WebSocket-соединения.
- */
-void add_active_user(int user_id, struct lws *wsi);
-
-/*
- * Удаляет пользователя из списка активных при отключении.
- * Параметр: user_id — идентификатор пользователя.
- */
-void remove_active_user(int user_id);
-
-/*
- * Находит активный экземпляр WebSocket-соединения по ID пользователя.
- * Используется для маршрутизации уведомлений в реальном времени к определённым клиентам.
- * Возвращает указатель на struct lws или NULL, если пользователь не в сети.
- */
-struct lws* get_wsi_by_user_id(int user_id);
-
-/*
- * Вспомогательная функция для отправки сырых данных непосредственно на WebSocket-соединение конкретного пользователя.
- * Параметры:
- *   user_id — кому отправить,
- *   data    — указатель на данные,
- *   len     — длина данных.
- */
-void send_to_user(int user_id, const char *data, size_t len);
+void ws_register(client_state_t *state);
+void ws_unregister(client_state_t *state);
+bool ws_is_online(int user_id);
+void ws_notify(int user_id, const char *status, const char *message);
 
 #endif
-// Конец защиты от двойного включения.

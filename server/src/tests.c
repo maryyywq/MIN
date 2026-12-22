@@ -21,7 +21,7 @@
 #include "db.h"         // все функции работы с БД
 
 // Глобальные переменные, которые в реальном main.c определяются, но здесь нужны для линковки
-volatile bool server_running = true;   // флаг работы сервера (для теста не важен)
+atomic_bool server_running = true;   // флаг работы сервера (для теста не важен)
 server_config_t config;                // экземпляр конфигурации (заполняется тестами)
 
 // ========== 1. ТЕСТЫ КОНФИГУРАЦИИ ==========
@@ -153,7 +153,7 @@ void test_server_init() {
  * завершение. Проверяет, что пул не падает при ошибочных fd.
  */
 void test_thread_pool() {
-    thread_pool_init(2, 10);             // 2 потока, очередь на 10 задач
+    assert(thread_pool_init(2, 10, handle_client));             // 2 потока, очередь на 10 задач
     
     // Передаём заведомо невалидные файловые дескрипторы
     // Рабочие потоки должны обработать их без краха (close и завершение)
@@ -375,6 +375,29 @@ static int reply_id(const char *reply) {
     return atoi(strchr(reply, ' ') + 1);
 }
 
+// Команды собираются из потока байтов независимо от того, как он порезан на части
+void test_command_framing(void) {
+    client_state_t state = {.fd = -1};
+    pthread_mutex_init(&state.write_lock, NULL);
+    const char *part1 = "EXI", *part2 = "T\nREGISTER";
+
+    assert(connection_receive(&state, part1, strlen(part1)));
+    assert(!state.closing && state.in_len == 3);
+    assert(connection_receive(&state, part2, strlen(part2)));
+    assert(state.closing);
+    connection_close(&state);
+
+    // Гость не может занять память сервера бесконечной строкой
+    client_state_t guest = {.fd = -1};
+    pthread_mutex_init(&guest.write_lock, NULL);
+    char *huge = calloc(1, MAX_GUEST_COMMAND + 1);
+    memset(huge, 'x', MAX_GUEST_COMMAND + 1);
+    assert(!connection_receive(&guest, huge, MAX_GUEST_COMMAND + 1));
+    free(huge);
+    connection_close(&guest);
+    printf("[OK] Command Framing\n");
+}
+
 void test_access_control(void) {
     PGconn *conn = db_connect(config.db_conninfo);
     if (!conn) {
@@ -462,6 +485,8 @@ int main() {
     
     test_protocol_parser();
     
+    test_command_framing();
+
     test_full_database_logic();
 
     test_access_control();

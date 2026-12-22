@@ -1,17 +1,12 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
-#include <pthread.h>
 #include <stdbool.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include "avatar.h"
-#include "config.h"
 #include "db.h"
 #include "logger.h"
 #include "protocol.h"
@@ -20,44 +15,6 @@
 #define HISTORY_LIMIT 50
 
 /* ---------- Отправка ---------- */
-
-/*
- * TCP-клиенту данные уходят сразу. Для WebSocket писать можно только из потока libwebsockets,
- * поэтому сообщение встаёт в кольцевую очередь и уходит по событию writable.
- */
-static void send_raw(client_state_t *state, const char *data, size_t len) {
-    pthread_mutex_lock(&state->write_lock);
-    if (state->fd != -1) {
-        size_t total = 0;
-        while (total < len) {
-            ssize_t sent = send(state->fd, data + total, len - total, MSG_NOSIGNAL);
-            if (sent < 0 && errno == EINTR) continue;
-            if (sent <= 0) break;
-            total += sent;
-        }
-    } else if (state->wsi) {
-        int next = (state->out_tail + 1) % MAX_OUT_QUEUE;
-        unsigned char *buf = next != state->out_head ? malloc(LWS_PRE + len) : NULL;
-        if (buf) {
-            memcpy(buf + LWS_PRE, data, len);
-            state->out_queue[state->out_tail] = (char *)buf;
-            state->out_queue_len[state->out_tail] = len;
-            state->out_tail = next;
-            lws_callback_on_writable(state->wsi);
-        } else {
-            logger_write("[ERROR] Output queue is full for user %d", state->user_id);
-        }
-    }
-    pthread_mutex_unlock(&state->write_lock);
-}
-
-void send_response(client_state_t *state, const char *status, const char *message) {
-    char *line;
-    int len = asprintf(&line, "%s %s\n", status, message ? message : "");
-    if (len < 0) return;
-    send_raw(state, line, len);
-    free(line);
-}
 
 static void send_id(client_state_t *state, const char *status, int id) {
     char text[16];
@@ -71,14 +28,8 @@ static void send_json(client_state_t *state, const char *status, char *json) {
     free(json);
 }
 
-static void notify_user_if_online(int user_id, const char *status, const char *message) {
-    struct lws *wsi = get_wsi_by_user_id(user_id);
-    client_state_t *target = wsi ? lws_wsi_user(wsi) : NULL;
-    if (target) send_response(target, status, message);
-}
-
 static void notify_users(id_list_t users, const char *status, const char *message) {
-    for (size_t i = 0; i < users.count; i++) notify_user_if_online(users.ids[i], status, message);
+    for (size_t i = 0; i < users.count; i++) ws_notify(users.ids[i], status, message);
     free(users.ids);
 }
 
@@ -156,7 +107,7 @@ static void cmd_login(client_state_t *state, char *args) {
     }
     state->user_id = user_id;
     snprintf(state->login, sizeof(state->login), "%s", login);
-    if (state->wsi) add_active_user(user_id, state->wsi);
+    ws_register(state);
     db_set_online(state->db_conn, user_id, true);
     logger_write("[AUTH] User %d ('%s') logged in", user_id, login);
     send_id(state, "OK", user_id);
@@ -165,6 +116,7 @@ static void cmd_login(client_state_t *state, char *args) {
 static void cmd_exit(client_state_t *state, char *args) {
     (void)args;
     send_response(state, "BYE", "Goodbye");
+    state->closing = true;
 }
 
 static void cmd_get_profile(client_state_t *state, char *args) {
@@ -244,7 +196,7 @@ static void cmd_send(client_state_t *state, char *args) {
         return;
     }
     send_id(state, "SENT", message_id);
-    notify_user_if_online(recipient_id, "NEW_MESSAGE", state->login);
+    ws_notify(recipient_id, "NEW_MESSAGE", state->login);
 }
 
 static void cmd_history(client_state_t *state, char *args) {
@@ -385,8 +337,8 @@ static void cmd_add_group_member(client_state_t *state, char *args) {
 
     char id[16];
     snprintf(id, sizeof(id), "%d", group_id);
-    notify_user_if_online(user_id, "GROUP_KEY_UPDATED", id);
-    notify_user_if_online(user_id, "NEW_CHAT", "");
+    ws_notify(user_id, "GROUP_KEY_UPDATED", id);
+    ws_notify(user_id, "NEW_CHAT", "");
 }
 
 static void remove_member(client_state_t *state, int group_id, int user_id) {
@@ -396,7 +348,7 @@ static void remove_member(client_state_t *state, int group_id, int user_id) {
     }
     logger_write("[GROUP] User %d removed user %d from group %d", state->user_id, user_id, group_id);
     send_response(state, "OK", "Member removed");
-    notify_user_if_online(user_id, "NEW_CHAT", "");
+    ws_notify(user_id, "NEW_CHAT", "");
 }
 
 static void cmd_remove_group_member(client_state_t *state, char *args) {
@@ -464,48 +416,4 @@ void process_command(client_state_t *state, char *cmd) {
         return;
     }
     send_response(state, "ERROR", "Unknown command");
-}
-
-/*
- * Обработчик для обычных TCP-подключений (не WebSocket).
- * Вызывается из пула потоков, работает синхронно с блокирующим чтением.
- */
-void* handle_client(void *arg) {
-    int client_fd = (int)(intptr_t)arg; // Извлекаем дескриптор клиентского сокета из аргумента потока
-    client_state_t state; 
-    
-    memset(&state, 0, sizeof(state)); // Обнуляем всю структуру state (инициализация нулями)
-    state.fd = client_fd; // Сохраняем дескриптор сокета в структуру клиента
-    pthread_mutex_init(&state.write_lock, NULL);
-    
-    // Создаём отдельное подключение к БД для этого клиента
-    state.db_conn = db_connect(config.db_conninfo);
-    if (!state.db_conn) { 
-        close(client_fd); 
-        return NULL; 
-    }
-    
-    send_response(&state, "WELCOME", "Messenger Server v1.0"); //Отправляем клиенту приветственное сообщение
-    char buffer[4096];  // Буфер для приёма данных от клиента (максимум 4095 байт + '\0')
-    ssize_t n;  // Количество реально принятых байт
-    
-    // Основной цикл: читаем строки из сокета
-    while ((n = recv(client_fd, buffer, sizeof(buffer)-1, 0)) > 0) { // Читаем данные из сокета до 4095 байт
-        buffer[n] = '\0'; // Добавляем терминальный ноль в конец принятых данных
-        // В протоколе команды заканчиваются \r\n, обрезаем
-        char *nl = strpbrk(buffer, "\r\n");  // Ищем первый символ перевода строки (\r или \n)
-        if (nl) *nl = '\0'; // Если нашли, заменяем его на '\0' (обрезаем строку)
-        process_command(&state, buffer); // Передаём команду (без \r\n) в основной обработчик команд
-    }
-    
-    // Клиент отключился: очистка
-    if (state.user_id != 0) {
-        remove_active_user(state.user_id); // Удаляем его из глобального списка активных пользователей (для уведомлений)
-        db_set_online(state.db_conn, state.user_id, false);
-    }
-    
-    db_disconnect(state.db_conn); 
-    close(client_fd); 
-    pthread_mutex_destroy(&state.write_lock);
-    return NULL;
 }
