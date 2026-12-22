@@ -1,78 +1,53 @@
-import React from 'react';
-import { cn } from '@/lib/utils';
+import { Avatar } from '@/components/ui/avatar';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { cn } from '@/lib/utils';
+import { chatKey, type Chat, type ChatRef } from '@/types';
+import { formatChatTime } from '@/utils/dates';
 
 interface ChatListProps {
-  chats: {
-    id: number;
-    name: string;
-    avatar?: string;
-    lastMessage?: {
-      content: string;
-      sentAt: string;
-    };
-    chatType?: string;
-  }[];
-  selectedChatId: number | null;
-  onSelectChat: (id: number) => void;
+  chats: Chat[];
+  selected: ChatRef | null;
+  onSelect: (chat: ChatRef) => void;
 }
 
-export const ChatList: React.FC<ChatListProps> = ({ chats, selectedChatId, onSelectChat }) => {
-  const { t } = useLanguage();
-
-  const formatTime = (dateStr: string) => {
-    if (!dateStr) return '';
-    const date = new Date(dateStr);
-    if (isNaN(date.getTime())) return '';
-    const now = new Date();
-    const diffDays = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
-    if (diffDays === 0) return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-    if (diffDays === 1) return t('chat.yesterday');
-    return date.toLocaleDateString([], { day: 'numeric', month: 'short' });
-  };
+export const ChatList = ({ chats, selected, onSelect }: ChatListProps) => {
+  const { t, locale } = useLanguage();
+  const selectedKey = selected && chatKey(selected);
 
   return (
-    <div className="h-full overflow-y-auto py-2">
+    <nav className="h-full overflow-y-auto p-2">
       {chats.map(chat => {
-        const uniqueKey = `${chat.chatType || 'private'}-${chat.id}`;
+        const key = chatKey(chat.ref);
         return (
-          <div
-            key={uniqueKey}
+          <button
+            key={key}
+            type="button"
             className={cn(
-              "flex items-start gap-3 px-4 py-3 mx-2 rounded-lg cursor-pointer transition-colors",
-              selectedChatId === chat.id
-                ? "bg-accent text-accent-foreground"
-                : "hover:bg-muted"
+              'w-full flex items-start gap-3 px-4 py-3 text-left rounded-lg transition-colors',
+              key === selectedKey ? 'bg-accent text-accent-foreground' : 'hover:bg-muted',
             )}
-            onClick={() => onSelectChat(chat.id)}
+            onClick={() => onSelect(chat.ref)}
           >
-            <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center overflow-hidden shrink-0">
-              {chat.avatar ? (
-                <img src={chat.avatar} alt="" className="w-full h-full object-cover" />
-              ) : (
-                <span className="text-sm font-medium text-primary">
-                  {chat.name?.[0]?.toUpperCase() || '?'}
-                </span>
-              )}
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="flex justify-between items-baseline">
-                <p className="font-medium truncate">{chat.name}</p>
+            <span className="relative">
+              <Avatar src={chat.avatar} name={chat.name} className="w-10 h-10 text-sm" />
+              {chat.isOnline && <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-green-500 border-2 border-card" />}
+            </span>
+            <span className="flex-1 min-w-0">
+              <span className="flex justify-between items-baseline">
+                <span className="font-medium truncate">{chat.name}</span>
                 {chat.lastMessage && (
                   <span className="text-xs text-muted-foreground ml-2 shrink-0">
-                    {formatTime(chat.lastMessage.sentAt)}
+                    {formatChatTime(chat.lastMessage.sentAt, locale, t)}
                   </span>
                 )}
-              </div>
+              </span>
               {chat.lastMessage && (
-                <p className="text-sm text-muted-foreground truncate mt-0.5">
-                  {chat.lastMessage.content}
-                </p>
+                <span className="block text-sm text-muted-foreground truncate mt-0.5">{chat.lastMessage.preview}</span>
               )}
-            </div>
-          </div>
+            </span>
+          </button>
         );
       })}
-    </div>
+    </nav>
   );
 };
