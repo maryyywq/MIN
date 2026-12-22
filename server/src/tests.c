@@ -8,8 +8,10 @@
 #include <assert.h>     
 #include <unistd.h>    
 #include <stdbool.h>    
-#include <sys/socket.h> 
+#include <sys/socket.h>
+#include <sys/stat.h>
 
+#include "avatar.h"
 #include "config.h"     // server_config_t, config_load
 #include "logger.h"     // logger_init, logger_write, logger_close
 #include "server.h"     // server_init, server_run (не используется в тесте), server_running
@@ -20,9 +22,6 @@
 // Глобальные переменные, которые в реальном main.c определяются, но здесь нужны для линковки
 volatile bool server_running = true;   // флаг работы сервера (для теста не важен)
 server_config_t config;                // экземпляр конфигурации (заполняется тестами)
-
-// Предварительное объявление функции base64_decode, которая находится в protocol.c и не экспортируется в заголовок
-void base64_decode(const char *src, unsigned char *target);
 
 // ========== 1. ТЕСТЫ КОНФИГУРАЦИИ ==========
 
@@ -89,38 +88,23 @@ void test_config_missing() {
     printf("[OK] Config Parser (Missing File Handling)\n");
 }
 
-// ========== 2. ТЕСТЫ БАЗОВОГО ДЕКОДЕРА BASE64 ==========
+// ========== 2. АВАТАРЫ ==========
 
-/*
- * Проверка функции base64_decode на различных входных строках,
- * включая разные варианты padding и пустую строку.
- */
-void test_base64_decoder() {
-    // "Hello World" в Base64
-    const char *encoded1 = "SGVsbG8gV29ybGQ="; 
-    unsigned char decoded1[32] = {0};
-    base64_decode(encoded1, decoded1);
-    assert(strncmp((char *)decoded1, "Hello World", 11) == 0);
+void test_avatar() {
+    // Обрывок Base64 и картинка неподдерживаемого типа отклоняются
+    assert(save_avatar(0, "test", "data:image/png;base64,A") == NULL);
+    assert(save_avatar(0, "test", "PHN2Zz48c2NyaXB0Lz48L3N2Zz4=") == NULL);
 
-    // "Messenger"
-    const char *encoded2 = "TWVzc2VuZ2Vy"; 
-    unsigned char decoded2[32] = {0};
-    base64_decode(encoded2, decoded2);
-    assert(strncmp((char *)decoded2, "Messenger", 9) == 0);
+    char *url = save_avatar(0, "test", "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==");
+    assert(url != NULL);
+    assert(strncmp(url, "/uploads/test_0.png?v=", 22) == 0);
+    free(url);
 
-    // Двойной padding: строка "A" кодируется как "QQ=="
-    const char *encoded_double_pad = "QQ==";
-    unsigned char decoded_double_pad[10] = {0};
-    base64_decode(encoded_double_pad, decoded_double_pad);
-    assert(decoded_double_pad[0] == 'A');
-
-    // Пустая строка
-    const char *encoded_empty = "";
-    unsigned char decoded_empty[10] = {0};
-    base64_decode(encoded_empty, decoded_empty);
-    assert(decoded_empty[0] == '\0');
-
-    printf("[OK] Base64 Decoder (All Padding Variations)\n");
+    struct stat st;
+    assert(stat("uploads/test_0.png", &st) == 0);
+    assert(st.st_size == 16);
+    unlink("uploads/test_0.png");
+    printf("[OK] Avatar Validation\n");
 }
 
 // ========== 3. ТЕСТЫ ЛОГГЕРА ==========
@@ -336,7 +320,7 @@ int main() {
     test_config_defaults();
     test_config_missing();
     
-    test_base64_decoder();
+    test_avatar();
     
     test_logger();
     

@@ -8,8 +8,8 @@
 #include <pthread.h>
 #include <errno.h>
 #include <ctype.h>
-#include <sys/stat.h>
 
+#include "avatar.h"
 #include "protocol.h"
 #include "db.h"
 #include "logger.h"
@@ -18,115 +18,6 @@
 
 // Внешняя переменная конфигурации (определена в main.c)
 extern server_config_t config;
-
-// Таблица символов для Base64 (стандартный алфавит)
-static const char base64_table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/*
- * Декодирует строку Base64 в бинарные данные.
- * src    - входная строка в кодировке Base64.
- * target - буфер, куда будут записаны исходные байты.
- *
- * Base64 работает блоками по 4 символа.
- * 4 символа Base64 = 4 * 6 бит = 24 бита = 3 байта.
- */
-void base64_decode(const char *src, unsigned char *target) {
-    int i, j = 0;
-
-    // d[0..3] — это 4 значения по 6 бит,
-    // которые получаются из 4 символов Base64.
-    int d[4];
-
-    // Идём по строке блоками по 4 символа.
-    // Условие src[i] != '=' защищает от padding-символов.
-    for (i = 0; src[i] && src[i] != '='; i += 4) {
-
-        // Берём 4 символа Base64 и превращаем каждый в число 0..63.
-        for (int k = 0; k < 4; k++) {
-
-            // Если строка закончилась или встретился padding '=',
-            // считаем значение нулём.
-            if (src[i + k] == '\0' || src[i + k] == '=') {
-                d[k] = 0;
-            } else {
-                // Ищем символ в таблице Base64.
-                // base64_table — это строка вида:
-                // "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-                const char *p = strchr(base64_table, src[i + k]);
-
-                // Если символ найден, p - base64_table даст его индекс (0..63).
-                // Если не найден, подставляем 0.
-                d[k] = p ? (int)(p - base64_table) : 0;
-            }
-        }
-
-        // Теперь из 4 значений по 6 бит собираем 3 байта по 8 бит.
-
-        // Первый байт:
-        // берём 6 старших бит из d[0] и 2 старших бита из d[1]
-        target[j++] = (d[0] << 2) | (d[1] >> 4);
-
-        // Второй байт:
-        // берём 4 младших бита из d[1] и 4 старших бита из d[2]
-        target[j++] = (d[1] << 4) | (d[2] >> 2);
-
-        // Третий байт:
-        // берём 2 младших бита из d[2] и все 6 бит из d[3]
-        target[j++] = (d[2] << 6) | d[3];
-    }
-}
-
-/*
- * Сохраняет аватар пользователя или группы из Base64-строки в файл.
- * id - идентификатор пользователя или группы, prefix - "user" или "group",
- * base64_data - строка вида "data:image/png;base64,XXXXX..." или просто Base64.
- * Возвращает URL относительного пути к файлу (например, "/uploads/user_123.png").
- */
-char* save_avatar_to_file(int id, const char* prefix, const char* base64_data) {
-    // Проверяем, что данные не NULL и достаточно длинные
-    if (!base64_data || strlen(base64_data) < 10) return NULL;
-    
-    // Создаём директорию uploads (с правами 0777 - чтение, запись для всех) — если уже существует, ничего не делает
-    mkdir("uploads", 0777);
-    
-    // Пропускаем опциональный заголовок data:image/png;base64, (ищем запятую)
-    const char *comma = strchr(base64_data, ',');
-    const char *data_start = comma ? comma + 1 : base64_data; // Если заголовка нет — используем всю строку.
-    
-    // Формируем имя файла: uploads/user_<id>.png или uploads/group_<id>.png
-    char filename[256]; 
-    snprintf(filename, 256, "uploads/%s_%d.png", prefix, id);
-    
-    size_t len = strlen(data_start);
-    // Выделяем буфер для декодированных данных (максимальный размер len байт)
-    unsigned char *binary_data = malloc(len);
-    if (!binary_data) return NULL;
-    
-    // Декодируем Base64
-    base64_decode(data_start, binary_data);
-    
-    // Вычисляем реальное количество байт после Base64 с учётом padding '='
-    size_t actual_len = (len * 3) / 4; // 4 символа -> 3 байта
-    if (len > 0 && data_start[len-1] == '=') actual_len--;
-    if (len > 1 && data_start[len-2] == '=') actual_len--;
-    
-    // Открываем файл для записи в бинарном режиме
-    FILE *f = fopen(filename, "wb");
-    if (!f) { 
-        free(binary_data); 
-        return NULL; 
-    }
-    
-    // Записываем ровно actual_len байт
-    fwrite(binary_data, 1, actual_len, f); 
-    fclose(f);
-    free(binary_data);
-    
-    // Формируем URL для доступа к файлу через HTTP
-    char *url = malloc(256);
-    snprintf(url, 256, "/uploads/%s_%d.png", prefix, id);
-    return url;
-}
 
 /*
  * Вспомогательная функция: отправляет уведомление пользователю, если он в сети (WebSocket).
@@ -345,8 +236,10 @@ void process_command(client_state_t *state, char *cmd) {
             else if (strcmp(part, "AVATAR") == 0) avatar_b64 = strtok_r(NULL, "\"", &saveptr);
         }
         
-        char *avatar_path = avatar_b64 ? save_avatar_to_file(state->user_id, "user", avatar_b64) : NULL;
-        if (db_update_profile(state->db_conn, state->user_id, display_name, avatar_path)) {
+        char *avatar_path = avatar_b64 ? save_avatar(state->user_id, "user", avatar_b64) : NULL;
+        if (avatar_b64 && !avatar_path) {
+            send_response(state, "ERROR", "Update failed: unsupported image");
+        } else if (db_update_profile(state->db_conn, state->user_id, display_name, avatar_path)) {
             logger_write("[PROFILE] User %d ('%s') updated their profile", state->user_id, state->login);
             send_response(state, "OK", "Profile updated");
         } else {
@@ -457,8 +350,10 @@ void process_command(client_state_t *state, char *cmd) {
             else if (strcmp(part, "AVATAR") == 0) avatar_b64 = strtok_r(NULL, "\"", &saveptr);
         }
         
-        char *avatar_path = avatar_b64 ? save_avatar_to_file(gid, "group", avatar_b64) : NULL;
-        if (db_update_group_info(state->db_conn, gid, new_name, avatar_path)) {
+        char *avatar_path = avatar_b64 ? save_avatar(gid, "group", avatar_b64) : NULL;
+        if (avatar_b64 && !avatar_path) {
+            send_response(state, "ERROR", "Update failed: unsupported image");
+        } else if (db_update_group_info(state->db_conn, gid, new_name, avatar_path)) {
             logger_write("[GROUP] User %d ('%s') updated group ID %d", state->user_id, state->login, gid);
             send_response(state, "OK", "Group updated");
         } else {
