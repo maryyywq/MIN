@@ -87,6 +87,7 @@ bool db_rotate_group_key(PGconn *conn, int group_id, int version, const sealed_k
 /* Помечает ключ группы устаревшим; роль ушедшего последнего администратора получает другой участник. */
 bool db_remove_group_member(PGconn *conn, int group_id, int user_id);
 id_list_t db_get_group_member_ids(PGconn *conn, int group_id);
+/* {"group_id": <id>, "members": [{id, username, display_name, avatar_url, role}]} */
 char *db_get_group_members(PGconn *conn, int group_id);
 char *db_get_user_role_in_group(PGconn *conn, int group_id, int user_id);
 bool db_update_group_info(PGconn *conn, int group_id, const char *name, const char *avatar);

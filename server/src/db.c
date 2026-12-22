@@ -510,11 +510,11 @@ char *db_get_group_members(PGconn *conn, int group_id) {
     int_text_t gid;
     const char *params[] = {int_text(&gid, group_id)};
     return fetch_text(conn, __func__,
-        "SELECT " ONE_LINE_JSON("json_agg(t)") " FROM ("
+        "SELECT " ONE_LINE_JSON("json_build_object('group_id', $1::int, 'members', COALESCE(json_agg(t), '[]'))") " FROM ("
         "  SELECT u.id, u.username, u.display_name, u.avatar_url, gm.role"
         "  FROM group_members gm JOIN users u ON gm.user_id = u.id"
         "  WHERE gm.group_id = $1 ORDER BY gm.joined_at"
-        ") t", 1, params, "[]");
+        ") t", 1, params, "{}");
 }
 
 char *db_get_user_role_in_group(PGconn *conn, int group_id, int user_id) {
