@@ -1,4 +1,5 @@
 #include <crypt.h>
+#include <sodium.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,7 @@
 
 #define BCRYPT_PREFIX "$2b$"
 #define BCRYPT_COST 12
+#define SESSION_LIFETIME "INTERVAL '30 days'"
 
 /* Ответы протокола разделяются '\n', а json_agg вставляет переводы строк между элементами. */
 #define ONE_LINE_JSON(expr) "REGEXP_REPLACE((" expr ")::text, '[\\n\\r]+', ' ', 'g')"
@@ -166,6 +168,12 @@ int db_get_user_id(PGconn *conn, const char *login) {
     return fetch_int(conn, __func__, "SELECT id FROM users WHERE username = $1", 1, params);
 }
 
+char *db_get_username(PGconn *conn, int user_id) {
+    int_text_t uid;
+    const char *params[] = {int_text(&uid, user_id)};
+    return fetch_text(conn, __func__, "SELECT username FROM users WHERE id = $1", 1, params, NULL);
+}
+
 char *db_search_users(PGconn *conn, const char *query, int exclude_user_id) {
     int_text_t uid;
     const char *params[] = {query, int_text(&uid, exclude_user_id)};
@@ -206,6 +214,59 @@ void db_set_online(PGconn *conn, int user_id, bool online) {
 
 void db_reset_presence(PGconn *conn) {
     run_simple(conn, "UPDATE users SET status = 'offline', last_seen = NOW() WHERE status = 'online'");
+}
+
+void db_log_event(PGconn *conn, const char *event_type, int user_id, const char *details) {
+    int_text_t uid;
+    const char *params[] = {event_type, user_id > 0 ? int_text(&uid, user_id) : NULL, details};
+    run_command(conn, __func__,
+        "INSERT INTO audit_log (event_type, user_id, details) VALUES ($1, $2, $3)", 3, params);
+}
+
+/* ---------- Сессии ---------- */
+
+typedef struct { char hex[crypto_generichash_BYTES * 2 + 1]; } token_hash_t;
+
+/* В базе лежит только хеш: из дампа нельзя достать действующий токен. */
+static const char *hash_token(token_hash_t *out, const char *token) {
+    unsigned char hash[crypto_generichash_BYTES];
+    crypto_generichash(hash, sizeof(hash), (const unsigned char *)token, strlen(token), NULL, 0);
+    return sodium_bin2hex(out->hex, sizeof(out->hex), hash, sizeof(hash));
+}
+
+bool db_create_session(PGconn *conn, int user_id, char token[SESSION_TOKEN_SIZE]) {
+    unsigned char random[32];
+    randombytes_buf(random, sizeof(random));
+    sodium_bin2base64(token, SESSION_TOKEN_SIZE, random, sizeof(random), sodium_base64_VARIANT_URLSAFE_NO_PADDING);
+
+    run_simple(conn, "DELETE FROM sessions WHERE expires_at < NOW()");
+    token_hash_t hash;
+    int_text_t uid;
+    const char *params[] = {hash_token(&hash, token), int_text(&uid, user_id)};
+    return run_command(conn, __func__,
+        "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, NOW() + " SESSION_LIFETIME ")",
+        2, params) == 1;
+}
+
+int db_resume_session(PGconn *conn, const char *token) {
+    token_hash_t hash;
+    const char *params[] = {hash_token(&hash, token)};
+    return fetch_int(conn, __func__,
+        "UPDATE sessions SET expires_at = NOW() + " SESSION_LIFETIME " "
+        "WHERE token_hash = $1 AND expires_at > NOW() RETURNING user_id", 1, params);
+}
+
+void db_delete_session(PGconn *conn, const char *token) {
+    token_hash_t hash;
+    const char *params[] = {hash_token(&hash, token)};
+    run_command(conn, __func__, "DELETE FROM sessions WHERE token_hash = $1", 1, params);
+}
+
+void db_delete_other_sessions(PGconn *conn, int user_id, const char *token) {
+    token_hash_t hash;
+    int_text_t uid;
+    const char *params[] = {int_text(&uid, user_id), hash_token(&hash, token)};
+    run_command(conn, __func__, "DELETE FROM sessions WHERE user_id = $1 AND token_hash != $2", 2, params);
 }
 
 /* ---------- Публичные ключи ---------- */

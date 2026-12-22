@@ -24,6 +24,7 @@ bool db_register_user(PGconn *conn, const char *login, const char *password, con
 int db_check_credentials(PGconn *conn, const char *login, const char *password);
 bool db_change_password(PGconn *conn, int user_id, const char *old_password, const char *new_password);
 int db_get_user_id(PGconn *conn, const char *login);
+char *db_get_username(PGconn *conn, int user_id);
 char *db_search_users(PGconn *conn, const char *query, int exclude_user_id);
 char *db_get_profile(PGconn *conn, int user_id);
 /* NULL в display_name или avatar_url оставляет прежнее значение. */
@@ -33,6 +34,17 @@ bool db_update_profile(PGconn *conn, int user_id, const char *display_name, cons
 void db_set_online(PGconn *conn, int user_id, bool online);
 /* После аварийной остановки пользователи остаются "online": сбрасываем при запуске. */
 void db_reset_presence(PGconn *conn);
+
+/* Запись в журнал безопасности; user_id == 0 — пользователь неизвестен. */
+void db_log_event(PGconn *conn, const char *event_type, int user_id, const char *details);
+
+/* Сессии: токен хранит клиент, в базе остаётся только его хеш */
+#define SESSION_TOKEN_SIZE 44
+bool db_create_session(PGconn *conn, int user_id, char token[SESSION_TOKEN_SIZE]);
+/* Возвращает user_id и продлевает сессию либо 0, если токен недействителен. */
+int db_resume_session(PGconn *conn, const char *token);
+void db_delete_session(PGconn *conn, const char *token);
+void db_delete_other_sessions(PGconn *conn, int user_id, const char *token);
 
 /* Публичные ключи E2EE */
 bool db_save_public_key(PGconn *conn, int user_id, const char *public_key);

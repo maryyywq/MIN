@@ -6,6 +6,7 @@
 #include <stdlib.h>     
 #include <string.h>     
 #include <assert.h>
+#include <sodium.h>
 #include <stdarg.h>     
 #include <unistd.h>    
 #include <stdbool.h>    
@@ -366,8 +367,8 @@ static bool starts_with(const char *text, const char *prefix) {
 
 static test_client_t *client_login(const char *name) {
     test_client_t *c = client_open();
-    ASSERT_REPLY(c, "OK", "REGISTER %s password pub_%s", name, name);
-    ASSERT_REPLY(c, "OK", "LOGIN %s password", name);
+    ASSERT_REPLY(c, "REGISTERED", "REGISTER %s password pub_%s", name, name);
+    ASSERT_REPLY(c, "AUTH_OK", "LOGIN %s password", name);
     return c;
 }
 
@@ -400,23 +401,57 @@ void test_command_framing(void) {
 
 void test_registration_rules(void) {
     test_client_t *c = client_open();
-    ASSERT_REPLY(c, "ERROR Invalid username", "REGISTER test:user password key");
-    ASSERT_REPLY(c, "ERROR Password", "REGISTER test_user_spaces short key");
-    ASSERT_REPLY(c, "ERROR Password", "REGISTER test_user_spaces bad%%0Apassword key");
-    ASSERT_REPLY(c, "ERROR Bad arguments", "REGISTER test_user_spaces password");
+    ASSERT_REPLY(c, "AUTH_ERROR Invalid username", "REGISTER test:user password key");
+    ASSERT_REPLY(c, "AUTH_ERROR Password", "REGISTER test_user_spaces short key");
+    ASSERT_REPLY(c, "AUTH_ERROR Password", "REGISTER test_user_spaces bad%%0Apassword key");
+    ASSERT_REPLY(c, "AUTH_ERROR Public key", "REGISTER test_user_spaces password");
 
     // Пробелы в пароле передаются как %20
-    ASSERT_REPLY(c, "OK", "REGISTER test_user_spaces my%%20long%%20pass key");
-    ASSERT_REPLY(c, "ERROR Username already exists", "REGISTER test_user_spaces password key");
-    ASSERT_REPLY(c, "ERROR", "LOGIN test_user_spaces");
-    ASSERT_REPLY(c, "ERROR", "LOGIN test_user_spaces my");
-    ASSERT_REPLY(c, "OK", "LOGIN test_user_spaces my%%20long%%20pass");
+    ASSERT_REPLY(c, "REGISTERED", "REGISTER test_user_spaces my%%20long%%20pass key");
+    ASSERT_REPLY(c, "AUTH_ERROR Username already exists", "REGISTER test_user_spaces password key");
+    ASSERT_REPLY(c, "AUTH_ERROR", "LOGIN test_user_spaces");
+    ASSERT_REPLY(c, "AUTH_ERROR", "LOGIN test_user_spaces my");
+    ASSERT_REPLY(c, "AUTH_OK", "LOGIN test_user_spaces my%%20long%%20pass");
     ASSERT_REPLY(c, "PUBLIC_KEY test_user_spaces key", "GET_PUBLIC_KEY test_user_spaces");
 
     ASSERT_REPLY(c, "OK", "UPDATE_PROFILE DISPLAY_NAME \"Say %%22hi%%22\"");
     assert(strstr(run(c, "GET_PROFILE"), "Say \\\"hi\\\"") != NULL);
     client_close(c);
     printf("[OK] Registration Rules\n");
+}
+
+void test_sessions(void) {
+    test_client_t *phone = client_login("test_user_session");
+    test_client_t *laptop = client_open();
+    char phone_token[SESSION_TOKEN_SIZE], laptop_token[SESSION_TOKEN_SIZE];
+    int uid;
+    strcpy(phone_token, phone->state.session);
+    assert(sscanf(run(laptop, "LOGIN test_user_session password"), "AUTH_OK %d %43s", &uid, laptop_token) == 2);
+    assert(strcmp(phone_token, laptop_token) != 0);
+
+    // Токен заменяет пароль при переподключении
+    test_client_t *again = client_open();
+    ASSERT_REPLY(again, "AUTH_ERROR", "RESUME wrong");
+    ASSERT_REPLY(again, "AUTH_ERROR", "RESUME");
+    ASSERT_REPLY(again, "AUTH_OK", "RESUME %s", laptop_token);
+    ASSERT_REPLY(again, "PROFILE", "GET_PROFILE");
+
+    // Смена пароля завершает остальные сессии
+    ASSERT_REPLY(phone, "PASSWORD_ERROR", "CHANGE_PASSWORD wrong new%%20password");
+    ASSERT_REPLY(phone, "PASSWORD_ERROR", "CHANGE_PASSWORD password");
+    ASSERT_REPLY(phone, "PASSWORD_CHANGED", "CHANGE_PASSWORD password new%%20password");
+    ASSERT_REPLY(again, "AUTH_ERROR", "RESUME %s", laptop_token);
+    ASSERT_REPLY(again, "AUTH_ERROR", "LOGIN test_user_session password");
+
+    // Выход отзывает токен и снимает вход с соединения
+    ASSERT_REPLY(phone, "LOGGED_OUT", "LOGOUT");
+    ASSERT_REPLY(phone, "ERROR Not authenticated", "GET_CHATS");
+    ASSERT_REPLY(phone, "AUTH_ERROR", "RESUME %s", phone_token);
+
+    client_close(phone);
+    client_close(laptop);
+    client_close(again);
+    printf("[OK] Sessions\n");
 }
 
 void test_access_control(void) {
@@ -428,6 +463,7 @@ void test_access_control(void) {
     PQclear(PQexec(conn, "DELETE FROM users WHERE username LIKE 'test_user_%'"));
 
     test_registration_rules();
+    test_sessions();
 
     test_client_t *alice = client_login("test_user_alice");
     test_client_t *bob = client_login("test_user_bob");
@@ -492,6 +528,7 @@ void test_access_control(void) {
  * Последовательно запускает все тесты и выводит результат.
  */
 int main() {
+    assert(sodium_init() >= 0);
     printf("\nStarting Comprehensive Test Suite for Messenger Server\n\n");
 
     test_config_parser();

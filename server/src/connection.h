@@ -6,6 +6,8 @@
 #include <pthread.h>
 #include <stdbool.h>
 
+#include "db.h"
+
 #define MAX_OUT_QUEUE 100
 
 /* Предел длины одной команды: до входа хватает короткой строки, после — файла на 10 МБ в Base64. */
@@ -19,6 +21,7 @@ typedef struct client_state {
 
     int user_id;                /* 0 — вход не выполнен */
     char login[64];
+    char session[SESSION_TOKEN_SIZE];
     bool closing;               /* клиент попросил закрыть соединение (EXIT) */
 
     PGconn *db_conn;            /* у каждого подключения своё соединение с БД */
@@ -38,6 +41,9 @@ typedef struct client_state {
 /* Готовит состояние и подключается к БД. connection_close нужно вызвать даже после неудачи. */
 bool connection_open(client_state_t *state, int fd, struct lws *wsi);
 void connection_close(client_state_t *state);
+
+/* Снимает вход с соединения, не закрывая его. */
+void connection_sign_out(client_state_t *state);
 
 /*
  * Принимает очередную порцию байтов и выполняет все команды, завершённые '\n'.

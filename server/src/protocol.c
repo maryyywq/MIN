@@ -137,35 +137,83 @@ static void cmd_register(client_state_t *state, char *args) {
     char *password = decode_text(next_word(&args));
     char *public_key = next_word(&args);
     if (!is_valid_login(login)) {
-        send_response(state, "ERROR", "Invalid username");
+        send_response(state, "AUTH_ERROR", "Invalid username");
     } else if (!is_valid_password(password)) {
-        send_response(state, "ERROR", "Password must be 6 to 72 bytes long");
+        send_response(state, "AUTH_ERROR", "Password must be 6 to 72 bytes long");
     } else if (!public_key) {
-        bad_arguments(state);
+        send_response(state, "AUTH_ERROR", "Public key is missing");
     } else if (db_get_user_id(state->db_conn, login) > 0) {
-        send_response(state, "ERROR", "Username already exists");
+        send_response(state, "AUTH_ERROR", "Username already exists");
     } else if (db_register_user(state->db_conn, login, password, public_key)) {
         logger_write("[AUTH] New user registered: '%s'", login);
-        send_response(state, "OK", "Registration successful");
+        send_response(state, "REGISTERED", login);
     } else {
-        send_response(state, "ERROR", "Registration failed");
+        send_response(state, "AUTH_ERROR", "Registration failed");
     }
+}
+
+/* Привязывает пользователя к соединению и отвечает "AUTH_OK <id> <token> <username>". */
+static void sign_in(client_state_t *state, int user_id, const char *token) {
+    connection_sign_out(state);
+    char *login = db_get_username(state->db_conn, user_id);
+    if (!login) return;
+    state->user_id = user_id;
+    snprintf(state->login, sizeof(state->login), "%s", login);
+    snprintf(state->session, sizeof(state->session), "%s", token);
+    free(login);
+    ws_register(state);
+    db_set_online(state->db_conn, user_id, true);
+    logger_write("[AUTH] User %d ('%s') signed in", user_id, state->login);
+
+    char reply[160];
+    snprintf(reply, sizeof(reply), "%d %s %s", user_id, state->session, state->login);
+    send_response(state, "AUTH_OK", reply);
 }
 
 static void cmd_login(client_state_t *state, char *args) {
     char *login = next_word(&args);
     char *password = decode_text(next_word(&args));
     int user_id = db_check_credentials(state->db_conn, login, password);
-    if (user_id == 0) {
-        send_response(state, "ERROR", "Invalid credentials");
+    char token[SESSION_TOKEN_SIZE];
+    if (user_id == 0 || !db_create_session(state->db_conn, user_id, token)) {
+        db_log_event(state->db_conn, "login_failed", 0, login);
+        send_response(state, "AUTH_ERROR", "Invalid credentials");
         return;
     }
-    state->user_id = user_id;
-    snprintf(state->login, sizeof(state->login), "%s", login);
-    ws_register(state);
-    db_set_online(state->db_conn, user_id, true);
-    logger_write("[AUTH] User %d ('%s') logged in", user_id, login);
-    send_id(state, "OK", user_id);
+    db_log_event(state->db_conn, "user_login", user_id, NULL);
+    sign_in(state, user_id, token);
+}
+
+static void cmd_resume(client_state_t *state, char *args) {
+    char *token = next_word(&args);
+    int user_id = token ? db_resume_session(state->db_conn, token) : 0;
+    if (user_id == 0) {
+        send_response(state, "AUTH_ERROR", "Session expired");
+        return;
+    }
+    sign_in(state, user_id, token);
+}
+
+static void cmd_logout(client_state_t *state, char *args) {
+    (void)args;
+    db_delete_session(state->db_conn, state->session);
+    connection_sign_out(state);
+    send_response(state, "LOGGED_OUT", NULL);
+}
+
+static void cmd_change_password(client_state_t *state, char *args) {
+    char *old_password = decode_text(next_word(&args));
+    char *new_password = decode_text(next_word(&args));
+    if (!old_password || !is_valid_password(new_password)) {
+        send_response(state, "PASSWORD_ERROR", "Password must be 6 to 72 bytes long");
+    } else if (!db_change_password(state->db_conn, state->user_id, old_password, new_password)) {
+        send_response(state, "PASSWORD_ERROR", "Invalid credentials");
+    } else {
+        /* Если пароль утёк, чужие сессии не должны пережить его смену. */
+        db_delete_other_sessions(state->db_conn, state->user_id, state->session);
+        db_log_event(state->db_conn, "password_changed", state->user_id, NULL);
+        send_response(state, "PASSWORD_CHANGED", NULL);
+    }
 }
 
 static void cmd_exit(client_state_t *state, char *args) {
@@ -315,7 +363,7 @@ static void cmd_create_group(client_state_t *state, char *args) {
     int group_id = db_create_group(state->db_conn, name, state->user_id);
     if (group_id > 0 && db_add_group_member(state->db_conn, group_id, state->user_id)) {
         logger_write("[GROUP] User %d created group %d", state->user_id, group_id);
-        send_id(state, "OK", group_id);
+        send_id(state, "GROUP_CREATED", group_id);
     } else {
         send_response(state, "ERROR", "Group not created");
     }
@@ -434,6 +482,9 @@ typedef struct {
 static const command_t commands[] = {
     {"REGISTER",            cmd_register,            false},
     {"LOGIN",               cmd_login,               false},
+    {"RESUME",              cmd_resume,              false},
+    {"LOGOUT",              cmd_logout,              true},
+    {"CHANGE_PASSWORD",     cmd_change_password,     true},
     {"EXIT",                cmd_exit,                false},
     {"GET_PROFILE",         cmd_get_profile,         true},
     {"UPDATE_PROFILE",      cmd_update_profile,      true},

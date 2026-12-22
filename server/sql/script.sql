@@ -3,6 +3,7 @@
 -- Architecture: Zero-Knowledge Server (End-to-End Encryption supported)
 
 -- Clean up existing tables to ensure a fresh start
+DROP TABLE IF EXISTS sessions CASCADE;
 DROP TABLE IF EXISTS group_keys CASCADE;
 DROP TABLE IF EXISTS user_keys CASCADE;
 DROP TABLE IF EXISTS reactions CASCADE;
@@ -29,6 +30,19 @@ CREATE TABLE users (
 COMMENT ON TABLE users IS 'Core user accounts table';
 COMMENT ON COLUMN users.password_hash IS 'Salted hash of the user password';
 COMMENT ON COLUMN users.avatar_url IS 'Path to user avatar image on the server';
+
+-- 1.1. SESSIONS
+-- Login tokens. The client keeps the token, the server only its hash.
+CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,           -- BLAKE2b hash of the token, hex
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+COMMENT ON TABLE sessions IS 'Active login sessions';
+
+CREATE INDEX idx_sessions_user ON sessions(user_id);
 
 -- 2. PRIVATE CHATS (Peer-to-Peer)
 -- Represents a direct chat between exactly two users
@@ -151,10 +165,9 @@ COMMENT ON TABLE group_keys IS 'Stores the group symmetric key uniquely encrypte
 -- Tracks important server events for security and debugging purposes.
 CREATE TABLE audit_log (
     id          SERIAL PRIMARY KEY,
-    event_type  TEXT NOT NULL, -- e.g., 'user_login', 'group_created', 'message_deleted'
+    event_type  TEXT NOT NULL, -- e.g., 'user_login', 'login_failed', 'password_changed'
     user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    ip_address  INET,          -- Client IP Address
-    details     TEXT,          -- Additional text/JSON context
+    details     TEXT,          -- Additional text context
     created_at  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 

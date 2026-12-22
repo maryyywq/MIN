@@ -23,12 +23,19 @@ bool connection_open(client_state_t *state, int fd, struct lws *wsi) {
     return state->db_conn != NULL;
 }
 
-void connection_close(client_state_t *state) {
+void connection_sign_out(client_state_t *state) {
     /* Сначала убираем из реестра: после этого другие потоки уже не обратятся к state. */
     ws_unregister(state);
-    if (state->user_id && state->db_conn && !ws_is_online(state->user_id)) {
+    if (state->user_id && !ws_is_online(state->user_id)) {
         db_set_online(state->db_conn, state->user_id, false);
     }
+    state->user_id = 0;
+    state->login[0] = '\0';
+    state->session[0] = '\0';
+}
+
+void connection_close(client_state_t *state) {
+    connection_sign_out(state);
     db_disconnect(state->db_conn);
     free(state->in_buf);
     while (state->out_head != state->out_tail) {
