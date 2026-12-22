@@ -40,7 +40,7 @@ const GroupE2EEContext = createContext<GroupE2EEContextValue | null>(null);
 
 export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { send, on, request } = useSocket();
-  const { identity, getContactKey } = useE2EE();
+  const { identity, confirmIdentity, getContactKey } = useE2EE();
   const { t } = useLanguage();
   const cache = useRef(new Map<number, Promise<GroupKeys>>());
   const waiting = useRef(new Map<number, (keys: GroupKeys) => void>());
@@ -82,7 +82,8 @@ export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const rotate = async () => {
       const current = await cache.current.get(reply.group_id);
-      if (!current) return;
+      // A device with a replaced key would seal the group key for its owner with that old key.
+      if (!current || !await confirmIdentity()) return;
       const groupKey = generateGroupKey();
       const sealed = await Promise.all(reply.members.map(async ({ username }) => {
         const publicKey = await getContactKey(username);
@@ -97,7 +98,7 @@ export const GroupE2EEProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         else console.error('Cannot rotate the group key', error);
       })
       .finally(() => rotating.current.delete(reply.group_id));
-  }), [on, send, getContactKey, t]);
+  }), [on, send, confirmIdentity, getContactKey, t]);
 
   const requestKeys = useCallback((groupId: number): Promise<GroupKeys> => {
     const promise = new Promise<GroupKeys>((resolve, reject) => {

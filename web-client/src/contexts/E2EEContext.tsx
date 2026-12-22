@@ -27,6 +27,8 @@ interface E2EEContextValue {
   isIdentityMissing: boolean;
   restoreIdentity: (recoveryKey: string) => Promise<boolean>;
   resetIdentity: () => Promise<void>;
+  /** Checks that the account's key was not replaced on another device; if it was, asks for the new one. */
+  confirmIdentity: () => Promise<boolean>;
 
   /** Contacts whose new key is waiting for the user's confirmation. */
   changedContacts: ReadonlySet<string>;
@@ -142,6 +144,15 @@ export const E2EEProvider: React.FC<{ children: React.ReactNode }> = ({ children
     applyIdentity(keys);
   }, [username, send, applyIdentity]);
 
+  const confirmIdentity = useCallback(async () => {
+    if (!username || !identity) return false;
+    const published = await fetchKey(username);
+    if (published === identity.publicKey) return true;
+    setAccountKey(published);
+    applyIdentity(null);
+    return false;
+  }, [username, identity, fetchKey, applyIdentity]);
+
   // --- Keys of contacts ---
 
   const setChanged = useCallback((name: string, changed: boolean) => {
@@ -207,9 +218,9 @@ export const E2EEProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [username, identity, refreshContactKey]);
 
   const value = useMemo(() => ({
-    identity, isIdentityMissing, restoreIdentity, resetIdentity,
+    identity, isIdentityMissing, restoreIdentity, resetIdentity, confirmIdentity,
     changedContacts, acceptContactKey, refreshContactKey, getContactKey, encryptForContact, decryptForContact,
-  }), [identity, isIdentityMissing, restoreIdentity, resetIdentity,
+  }), [identity, isIdentityMissing, restoreIdentity, resetIdentity, confirmIdentity,
     changedContacts, acceptContactKey, refreshContactKey, getContactKey, encryptForContact, decryptForContact]);
   return <E2EEContext.Provider value={value}>{children}</E2EEContext.Provider>;
 };
